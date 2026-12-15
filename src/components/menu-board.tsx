@@ -1,174 +1,344 @@
 "use client";
 
-import { MENU_SECTIONS, type SignatureItem, type SimpleItem } from "@/data/menu";
+import { useState, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
 import {
-  signatureQuantity,
-  simpleQuantity,
-  type CartLine,
-} from "@/lib/order";
+  ALA_CARTE_SAUCES,
+  COMBOS,
+  CUTLET,
+  DRINKS,
+  ZONE_A,
+  ZONE_B,
+  ZONE_C,
+  type CatalogSimple,
+  type ComboDef,
+  type ZoneAItem,
+} from "@/data/menu";
+import { comboPartiallyBlocked, isNamedSoldOut } from "@/lib/availability";
+import { comboQuantity, simpleQuantity, zoneAQuantity, type CartLine } from "@/lib/order";
+import { MenuMarks } from "@/components/menu-marks";
 import { QtyStepper } from "@/components/qty-stepper";
-
-const NAV = [
-  { id: "signature", label: "招牌主餐" },
-  { id: "side", label: "炸物配菜" },
-  { id: "sauce", label: "靈魂沾醬" },
-] as const;
+import { StoreNotices } from "@/components/store-notices";
 
 type MenuBoardProps = {
   lines: readonly CartLine[];
-  onSelectSignature: (item: SignatureItem) => void;
-  onChangeSimple: (item: SimpleItem, delta: number) => void;
+  soldOut: ReadonlySet<string>;
+  onChangeSimple: (item: CatalogSimple, delta: number) => void;
+  onSelectZoneA: (item: ZoneAItem) => void;
+  onSelectCombo: (combo: ComboDef) => void;
 };
 
-export function MenuBoard({ lines, onSelectSignature, onChangeSimple }: MenuBoardProps) {
+export function MenuBoard({ lines, soldOut, onChangeSimple, onSelectZoneA, onSelectCombo }: MenuBoardProps) {
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  function toggle(id: string) {
+    setOpenId((current) => (current === id ? null : id));
+  }
+
   return (
     <div className="pb-[calc(env(safe-area-inset-bottom)+7.5rem)]">
-      <p className="pt-4 text-sm leading-6 text-muted">
-        線上預訂、到店自取。主餐現點現炸，請先選口味與免費沾醬，餐點到店現場付款。
-      </p>
-      <nav aria-label="菜單分類" className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 py-4">
-        {NAV.map((item) => (
-          <a
-            key={item.id}
-            href={`#${item.id}`}
-            className="inline-flex h-11 shrink-0 items-center rounded-full bg-ink px-4 text-sm font-semibold text-paper"
-          >
-            {item.label}
-          </a>
-        ))}
-      </nav>
-
-      <div className="space-y-8">
-        {MENU_SECTIONS.map((section) => (
-          <section
-            key={section.id}
-            id={section.id}
-            className="scroll-mt-[calc(env(safe-area-inset-top)+7.25rem)]"
-          >
-            <div className="mb-3">
-              <h2 className="text-lg font-bold text-ink">{section.title}</h2>
-              <p className="mt-1 text-sm leading-5 text-muted">{section.hint}</p>
-            </div>
-            <ul className="space-y-3">
-              {section.items.map((item) =>
-                item.category === "signature" ? (
-                  <li key={item.id}>
-                    <SignatureCard
-                      item={item}
-                      count={signatureQuantity(lines, item.id)}
-                      onSelect={() => onSelectSignature(item)}
-                    />
-                  </li>
-                ) : (
-                  <li key={item.id}>
-                    <SimpleCard
-                      item={item}
-                      quantity={simpleQuantity(lines, item.category, item.id)}
-                      onChange={(delta) => onChangeSimple(item, delta)}
-                    />
-                  </li>
-                ),
-              )}
-            </ul>
-          </section>
-        ))}
+      <div className="pt-4">
+        <StoreNotices />
       </div>
-      <p className="px-2 pt-8 text-center text-xs leading-5 text-muted">
+      <div className="space-y-2 py-4">
+        <Fold id="cutlet" label="招牌單點" hint="無附沾醬，可直接加入" open={openId === "cutlet"} onToggle={() => toggle("cutlet")}>
+          <ul>
+            <ItemRow
+              name={CUTLET.name}
+              detail={CUTLET.blurb}
+              priceLabel={`NT$ ${CUTLET.price}`}
+              quantity={simpleQuantity(lines, "cutlet", CUTLET.id)}
+              actionLabel="加入"
+              soldOut={isNamedSoldOut(CUTLET.name, soldOut)}
+              onAdd={() => onChangeSimple(CUTLET, 1)}
+              onDelta={(delta) => onChangeSimple(CUTLET, delta)}
+            />
+          </ul>
+        </Fold>
+
+        <Fold
+          id="zone-a"
+          label="Ａ區"
+          hint="CRUNCHiLL 獨家炸雞・均價 180，選 1 款沾醬"
+          open={openId === "zone-a"}
+          onToggle={() => toggle("zone-a")}
+        >
+          <ul>
+            {ZONE_A.map((item) => {
+              const unavailable = isNamedSoldOut(item.name, soldOut);
+              const count = zoneAQuantity(lines, item.id);
+              return (
+                <li key={item.id} className={`flex items-center gap-2 border-b border-stroke py-2 last:border-b-0 ${unavailable ? "opacity-60 grayscale" : ""}`}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h3 className="flex min-w-0 flex-wrap items-center gap-1 text-sm font-bold leading-5 text-ink">
+                        <span>{item.name}</span>
+                        <MenuMarks id={item.id} />
+                      </h3>
+                      <p className="shrink-0 text-sm font-bold tabular-nums text-caramel">NT$ {item.price}</p>
+                    </div>
+                    {unavailable ? <p className="text-xs font-bold text-[#9F2D12]">今日已售完</p> : null}
+                    {count > 0 ? <p className="text-xs font-semibold text-caramel">已選 {count}</p> : null}
+                  </div>
+                  <SmallButton disabled={unavailable} onClick={() => onSelectZoneA(item)}>
+                    {unavailable ? "售完" : "選沾醬"}
+                  </SmallButton>
+                </li>
+              );
+            })}
+          </ul>
+        </Fold>
+
+        <Fold id="zone-b" label="Ｂ區" hint="CRUNCHiLL 快樂點心・均價 120" open={openId === "zone-b"} onToggle={() => toggle("zone-b")}>
+          <ul>
+            {ZONE_B.map((item) => (
+              <ItemRow
+                key={item.id}
+                name={item.name}
+                markId={item.id}
+                priceLabel={`NT$ ${item.price}`}
+                quantity={simpleQuantity(lines, "zone-b", item.id)}
+                actionLabel="加入"
+                soldOut={isNamedSoldOut(item.name, soldOut)}
+                onAdd={() => onChangeSimple(item, 1)}
+                onDelta={(delta) => onChangeSimple(item, delta)}
+              />
+            ))}
+          </ul>
+        </Fold>
+
+        <Fold
+          id="zone-c"
+          label="Ｃ區"
+          hint="副食單點 80，購物車有其他餐點時加購 65"
+          open={openId === "zone-c"}
+          onToggle={() => toggle("zone-c")}
+        >
+          <ul>
+            {ZONE_C.map((item) => (
+              <ItemRow
+                key={item.id}
+                name={item.name}
+                priceLabel={`$80｜加購 $65`}
+                quantity={simpleQuantity(lines, "zone-c", item.id)}
+                actionLabel="加入"
+                soldOut={isNamedSoldOut(item.name, soldOut)}
+                onAdd={() => onChangeSimple(item, 1)}
+                onDelta={(delta) => onChangeSimple(item, delta)}
+              />
+            ))}
+          </ul>
+        </Fold>
+
+        <Fold id="drinks" label="飲品" hint="可直接加入" open={openId === "drinks"} onToggle={() => toggle("drinks")}>
+          <ul>
+            {DRINKS.map((item) => (
+              <ItemRow
+                key={item.id}
+                name={item.name}
+                priceLabel={`NT$ ${item.price}`}
+                quantity={simpleQuantity(lines, "drink", item.id)}
+                actionLabel="加入"
+                soldOut={isNamedSoldOut(item.name, soldOut)}
+                onAdd={() => onChangeSimple(item, 1)}
+                onDelta={(delta) => onChangeSimple(item, delta)}
+              />
+            ))}
+          </ul>
+        </Fold>
+
+        <Fold
+          id="combos"
+          label="超爽套餐"
+          hint="炸雞、薯條、副食與指定飲品"
+          open={openId === "combos"}
+          onToggle={() => toggle("combos")}
+        >
+          <ul>
+            {COMBOS.map((combo) => {
+              const count = comboQuantity(lines, combo.id);
+              const soldOutCombo = isNamedSoldOut(combo.name, soldOut);
+              const partial = !soldOutCombo && comboPartiallyBlocked(combo, soldOut);
+              const blocked = soldOutCombo || partial;
+              return (
+                <li key={combo.id} className={`border-b border-stroke py-2 last:border-b-0 ${blocked ? "opacity-60 grayscale" : ""}`}>
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h3 className="text-sm font-bold leading-5 text-ink">{combo.name}</h3>
+                        <p className="shrink-0 text-sm font-bold tabular-nums text-caramel">NT$ {combo.price}</p>
+                      </div>
+                      {count > 0 ? <p className="text-xs font-semibold text-caramel">已選 {count}</p> : null}
+                      {soldOutCombo ? <p className="text-xs font-bold text-[#9F2D12]">今日已售完</p> : null}
+                      {partial ? <p className="text-xs font-bold text-[#9F2D12]">部分配料已售完</p> : null}
+                    </div>
+                    <SmallButton disabled={blocked} onClick={() => onSelectCombo(combo)}>
+                      {blocked ? "售完" : "選擇"}
+                    </SmallButton>
+                  </div>
+                  <p className="mt-1 text-xs leading-4 text-muted">
+                    炸雞 {combo.chickenCount}・{combo.friesLabel}・副食 {combo.sideCount}・飲品 {combo.drinkCount}・氣泡飲 +$10
+                    {combo.extraSauceCount > 0 ? `・額外沾醬 ${combo.extraSauceCount}` : ""}
+                    {combo.includesTruffle ? "・附松露酸奶醬" : ""}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        </Fold>
+
+        <Fold id="sauces" label="美式醬料" hint="常態沾醬 30，松露酸奶醬 40" open={openId === "sauces"} onToggle={() => toggle("sauces")}>
+          <ul>
+            {ALA_CARTE_SAUCES.map((item) => (
+              <ItemRow
+                key={item.id}
+                name={item.name}
+                markId={item.id}
+                priceLabel={`NT$ ${item.price}`}
+                quantity={simpleQuantity(lines, "sauce", item.id)}
+                actionLabel="加購"
+                soldOut={isNamedSoldOut(item.name, soldOut)}
+                onAdd={() => onChangeSimple(item, 1)}
+                onDelta={(delta) => onChangeSimple(item, delta)}
+              />
+            ))}
+          </ul>
+        </Fold>
+      </div>
+      <p className="px-2 pt-4 text-center text-xs leading-5 text-muted">
         本頁為預訂自取，不提供外送。請於取餐編號叫號後現場付款。
       </p>
     </div>
   );
 }
 
-function SignatureCard({
-  item,
-  count,
-  onSelect,
+function Fold({
+  id,
+  label,
+  hint,
+  open,
+  onToggle,
+  children,
 }: {
-  item: SignatureItem;
-  count: number;
-  onSelect: () => void;
+  id: string;
+  label: string;
+  hint: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
 }) {
   return (
-    <article className="overflow-hidden rounded-2xl border border-stroke bg-card shadow-[0_1px_0_rgba(28,25,23,0.04)]">
-      <div className="border-l-4 border-caramel px-4 py-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-base font-bold leading-6 text-ink">{item.name}</h3>
-              <span className="rounded-full bg-sand px-2 py-0.5 text-[11px] font-semibold text-caramel">
-                附醬 1 款
-              </span>
-            </div>
-            <p className="mt-1 text-sm leading-5 text-muted">{item.blurb}</p>
-          </div>
-          <p className="shrink-0 text-base font-bold tabular-nums text-caramel">NT$ {item.price}</p>
-        </div>
-        <div className="mt-3 flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onSelect}
-            className="h-12 flex-1 rounded-xl bg-caramel text-sm font-bold text-white active:scale-[0.98]"
-          >
-            選擇規格
-          </button>
-          {count > 0 ? (
-            <span className="shrink-0 text-sm font-semibold text-caramel">已選 {count}</span>
-          ) : null}
-        </div>
-      </div>
-    </article>
+    <section id={id}>
+      <h2>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl border-[3px] border-white bg-caramel px-4 py-2.5 text-left text-white shadow-sm active:scale-[0.98]"
+        >
+          <span className="min-w-0">
+            <span className="block text-base font-black leading-6">{label}</span>
+            <span className="mt-1 block text-sm font-bold leading-5 text-white">{hint}</span>
+          </span>
+          <ChevronDown className={`h-5 w-5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden="true" />
+        </button>
+      </h2>
+      {open ? <div className="px-1 pt-1">{children}</div> : null}
+    </section>
   );
 }
 
-function SimpleCard({
-  item,
+function ItemRow({
+  name,
+  markId,
+  detail,
+  priceLabel,
   quantity,
-  onChange,
+  actionLabel,
+  soldOut,
+  onAdd,
+  onDelta,
 }: {
-  item: SimpleItem;
+  name: string;
+  markId?: string;
+  detail?: string;
+  priceLabel: string;
   quantity: number;
-  onChange: (delta: number) => void;
+  actionLabel: string;
+  soldOut: boolean;
+  onAdd: () => void;
+  onDelta: (delta: number) => void;
 }) {
-  const compact = item.category === "sauce";
   return (
-    <article className="rounded-2xl border border-stroke bg-card px-4 py-3 shadow-[0_1px_0_rgba(28,25,23,0.04)]">
-      <div className={compact ? "flex items-center justify-between gap-3" : ""}>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <h3 className="text-base font-bold leading-6 text-ink">{item.name}</h3>
-            {compact ? null : (
-              <p className="shrink-0 text-base font-bold tabular-nums text-caramel">NT$ {item.price}</p>
-            )}
-          </div>
-          {item.blurb ? <p className="mt-1 text-sm leading-5 text-muted">{item.blurb}</p> : null}
-          {compact ? (
-            <p className="mt-1 text-sm font-bold tabular-nums text-caramel">NT$ {item.price}</p>
-          ) : null}
+    <li className={`flex items-center gap-2 border-b border-stroke py-2 last:border-b-0 ${soldOut ? "opacity-60 grayscale" : ""}`}>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className="flex min-w-0 flex-wrap items-center gap-1 text-sm font-bold leading-5 text-ink">
+            <span>{name}</span>
+            {markId ? <MenuMarks id={markId} /> : null}
+          </h3>
+          <p className="shrink-0 text-sm font-bold tabular-nums text-caramel">{priceLabel}</p>
         </div>
-        <div className={compact ? "shrink-0" : "mt-3"}>
-          {quantity > 0 ? (
-            <QtyStepper
-              quantity={quantity}
-              min={0}
-              onDecrease={() => onChange(-1)}
-              onIncrease={() => onChange(1)}
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={() => onChange(1)}
-              className={
-                compact
-                  ? "h-12 rounded-xl bg-caramel px-4 text-sm font-bold text-white active:scale-[0.98]"
-                  : "h-12 w-full rounded-xl bg-caramel text-sm font-bold text-white active:scale-[0.98]"
-              }
-            >
-              {compact ? "加購" : "加入"}
-            </button>
-          )}
-        </div>
+        {detail ? <p className="mt-0.5 text-xs leading-4 text-muted">{detail}</p> : null}
+        {soldOut ? <p className="text-xs font-bold text-[#9F2D12]">今日已售完</p> : null}
       </div>
-    </article>
+      <QuantityAction quantity={quantity} actionLabel={actionLabel} soldOut={soldOut} onAdd={onAdd} onDelta={onDelta} />
+    </li>
+  );
+}
+
+function QuantityAction({
+  quantity,
+  actionLabel,
+  soldOut,
+  onAdd,
+  onDelta,
+}: {
+  quantity: number;
+  actionLabel: string;
+  soldOut: boolean;
+  onAdd: () => void;
+  onDelta: (delta: number) => void;
+}) {
+  if (soldOut && quantity === 0) {
+    return (
+      <button type="button" disabled className="h-8 shrink-0 rounded-full bg-[#D6D3D1] px-3 text-xs font-bold text-[#78716C]">
+        售完
+      </button>
+    );
+  }
+  if (quantity > 0) {
+    return (
+      <QtyStepper
+        compact
+        quantity={quantity}
+        min={0}
+        max={soldOut ? quantity : 99}
+        onDecrease={() => onDelta(-1)}
+        onIncrease={() => onDelta(1)}
+      />
+    );
+  }
+  return <SmallButton onClick={onAdd}>{actionLabel}</SmallButton>;
+}
+
+function SmallButton({
+  children,
+  disabled = false,
+  onClick,
+}: {
+  children: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="h-8 shrink-0 rounded-full bg-caramel px-3 text-xs font-black tracking-wide text-white active:scale-[0.98] disabled:bg-[#D6D3D1] disabled:text-[#78716C] disabled:active:scale-100"
+    >
+      {children}
+    </button>
   );
 }

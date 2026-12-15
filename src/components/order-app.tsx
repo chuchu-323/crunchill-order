@@ -1,31 +1,44 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ShoppingBag } from "lucide-react";
-import { FLAVORS, SAUCES, type SignatureItem, type SimpleItem } from "@/data/menu";
+import { type CatalogSimple, type ComboDef, type ZoneAItem } from "@/data/menu";
+import { collectItemCounts, collectItemNames, soldOutSet } from "@/lib/availability";
 import { closeLiffWindow, deliverOrder, startLiff } from "@/lib/liff";
 import {
   ASAP_SLOT,
   addSimpleItem,
   buildPickupSlots,
+  createComboLine,
   createPickupCode,
-  createSignatureLine,
+  createZoneALine,
   formatOrderText,
+  formatPickupDate,
   hasCheckoutErrors,
   orderCount,
   orderTotal,
   setLineQuantity,
+  shiftDate,
   upsertLine,
   validateCheckout,
   type CartLine,
   type CheckoutErrors,
+  type PickupDay,
   type PickupSlot,
 } from "@/lib/order";
 import { CartDrawer } from "@/components/cart-drawer";
+import { ComboSheet } from "@/components/combo-sheet";
+import { FreshnessMarquee } from "@/components/freshness-marquee";
 import { MenuBoard } from "@/components/menu-board";
 import { OrderComplete } from "@/components/order-complete";
-import { SpecSheet } from "@/components/spec-sheet";
+import { ShopGate } from "@/components/shop-gate";
 import { SiteHeader, type HeaderProfile } from "@/components/site-header";
+import { ZoneASheet } from "@/components/zone-a-sheet";
+
+const NAME_KEY = "crunchill.customerName";
+const PHONE_KEY = "crunchill.customerPhone";
+
+type ShopAccess = "checking" | "open" | "closed" | "banned";
 
 type CompletedOrder = {
   mode: "line" | "preview";
@@ -41,55 +54,96 @@ type Toast = {
 export function OrderApp() {
   const [profile, setProfile] = useState<HeaderProfile>({ status: "loading" });
   const [lines, setLines] = useState<CartLine[]>([]);
-  const [specItem, setSpecItem] = useState<SignatureItem | null>(null);
+  const [zoneAItem, setZoneAItem] = useState<ZoneAItem | null>(null);
+  const [comboItem, setComboItem] = useState<ComboDef | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [note, setNote] = useState("");
+  const [pickupDay, setPickupDay] = useState<PickupDay>("today");
   const [pickup, setPickup] = useState<string>(ASAP_SLOT.value);
   const [slots, setSlots] = useState<PickupSlot[]>([ASAP_SLOT]);
+  const [todayLabel, setTodayLabel] = useState("");
+  const [tomorrowLabel, setTomorrowLabel] = useState("");
   const [errors, setErrors] = useState<CheckoutErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [failedText, setFailedText] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [completed, setCompleted] = useState<CompletedOrder | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [userId, setUserId] = useState("");
+  const [access, setAccess] = useState<ShopAccess>("checking");
+  const [closeReason, setCloseReason] = useState("");
+  const [soldOutNames, setSoldOutNames] = useState<string[]>([]);
+  const [soldOutAlert, setSoldOutAlert] = useState<string[] | null>(null);
   const nameEdited = useRef(false);
   const toastId = useRef(0);
+  const soldOut = useMemo(() => soldOutSet(soldOutNames), [soldOutNames]);
 
   const closeCart = useCallback(() => setCartOpen(false), []);
-  const closeSpec = useCallback(() => setSpecItem(null), []);
+  const closeZoneA = useCallback(() => setZoneAItem(null), []);
+  const closeCombo = useCallback(() => setComboItem(null), []);
 
   useEffect(() => {
     let active = true;
-    void startLiff()
-      .then((next) => {
+    const savedName = readStorage(NAME_KEY);
+    const savedPhone = readStorage(PHONE_KEY);
+    if (savedName) {
+      nameEdited.current = true;
+      setName(savedName);
+    }
+    if (savedPhone) setPhone(savedPhone);
+
+    void (async () => {
+      let nextUserId = "";
+      try {
+        const next = await startLiff();
         if (!active) return;
         if (!next) {
           setProfile({ status: "guest" });
-          return;
+        } else {
+          nextUserId = next.userId;
+          setUserId(next.userId);
+          setProfile({
+            status: "line",
+            displayName: next.displayName,
+            pictureUrl: next.pictureUrl,
+          });
+          if (!savedName && next.displayName.trim().length > 0) setName(next.displayName);
         }
-        setProfile({
-          status: "line",
-          displayName: next.displayName,
-          pictureUrl: next.pictureUrl,
-        });
-        setName((current) => {
-          if (nameEdited.current || next.displayName.trim().length === 0) return current;
-          return next.displayName;
-        });
-      })
-      .catch(() => {
+      } catch {
         if (!active) return;
         setProfile({ status: "guest" });
-      });
+      }
+      try {
+        const response = await fetch("/api/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userId: nextUserId, phone: savedPhone }),
+        });
+        const payload = (await response.json()) as {
+          isOpen?: boolean;
+          closeReason?: string;
+          soldOutItems?: string[];
+          isBanned?: boolean;
+        };
+        if (!active) return;
+        setSoldOutNames(Array.isArray(payload.soldOutItems) ? payload.soldOutItems : []);
+        setCloseReason(typeof payload.closeReason === "string" ? payload.closeReason : "");
+        if (payload.isBanned) setAccess("banned");
+        else if (payload.isOpen === false) setAccess("closed");
+        else setAccess("open");
+      } catch {
+        if (active) setAccess("open");
+      }
+    })();
     return () => {
       active = false;
     };
   }, []);
 
   useEffect(() => {
-    setSlots(buildPickupSlots(new Date()));
+    applySchedule("today", new Date(), false);
   }, []);
 
   useEffect(() => {
@@ -100,6 +154,7 @@ export function OrderApp() {
 
   const count = orderCount(lines);
   const total = orderTotal(lines);
+  const sheetOpen = zoneAItem !== null || comboItem !== null;
 
   function clearFailure(field?: keyof CheckoutErrors) {
     setFailedText(null);
@@ -111,45 +166,34 @@ export function OrderApp() {
     });
   }
 
-  function openCart() {
-    const nextSlots = buildPickupSlots(new Date());
+  function applySchedule(day: PickupDay, now: Date, keepSelection: boolean) {
+    const nextSlots = buildPickupSlots(now, day);
+    setPickupDay(day);
     setSlots(nextSlots);
-    setPickup((current) =>
-      nextSlots.some((slot) => slot.value === current) ? current : ASAP_SLOT.value,
-    );
+    setTodayLabel(formatPickupDate(shiftDate(now, "today")));
+    setTomorrowLabel(formatPickupDate(shiftDate(now, "tomorrow")));
+    setPickup((current) => {
+      if (keepSelection && nextSlots.some((slot) => slot.value === current)) return current;
+      return nextSlots[0]?.value ?? ASAP_SLOT.value;
+    });
+  }
+
+  function openCart() {
+    applySchedule(pickupDay, new Date(), true);
     setErrors({});
-    setSpecItem(null);
+    setZoneAItem(null);
+    setComboItem(null);
     setCartOpen(true);
   }
 
-  function changeSimple(item: SimpleItem, delta: number) {
-    setLines((current) => addSimpleItem(current, item, delta));
-    clearFailure();
+  function changePickupDay(day: PickupDay) {
+    applySchedule(day, new Date(), false);
+    clearFailure("pickup");
   }
 
-  function confirmSpec(selection: {
-    item: SignatureItem;
-    flavorId: (typeof FLAVORS)[number]["id"];
-    sauceId: (typeof SAUCES)[number]["id"];
-    quantity: number;
-  }) {
-    const flavor = FLAVORS.find((item) => item.id === selection.flavorId);
-    const sauce = SAUCES.find((item) => item.id === selection.sauceId);
-    if (!flavor || !sauce) return;
-    const line = createSignatureLine({
-      itemId: selection.item.id,
-      name: selection.item.name,
-      unitPrice: selection.item.price,
-      flavor,
-      sauceId: sauce.id,
-      sauceName: sauce.name,
-      quantity: selection.quantity,
-    });
-    setLines((current) => upsertLine(current, line));
-    setSpecItem(null);
-    clearFailure();
+  function showToast(text: string) {
     toastId.current += 1;
-    setToast({ id: toastId.current, text: `已加入 ${selection.item.name}` });
+    setToast({ id: toastId.current, text });
   }
 
   async function submitOrder() {
@@ -157,21 +201,75 @@ export function OrderApp() {
     setErrors(nextErrors);
     if (hasCheckoutErrors(nextErrors)) return;
 
-    const slot = slots.find((item) => item.value === pickup) ?? ASAP_SLOT;
+    const now = new Date();
+    const slot = slots.find((item) => item.value === pickup) ?? slots[0] ?? ASAP_SLOT;
     const pickupCode = createPickupCode();
+    const pickupDate = formatPickupDate(shiftDate(now, pickupDay));
     const orderText = formatOrderText({
       pickupCode,
+      userId,
       name,
       phone,
+      pickupDay,
+      pickupDate,
       pickupLabel: slot.label,
       note,
       items: lines,
     });
+    const itemNames = collectItemNames(lines);
+    const itemCounts = collectItemCounts(lines);
 
     setSubmitting(true);
     setSubmitError(null);
     setFailedText(null);
+    setSoldOutAlert(null);
     try {
+      const response = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId,
+          name,
+          phone,
+          pickupDay,
+          pickupDate,
+          pickupLabel: slot.label,
+          note,
+          pickupCode,
+          orderText,
+          itemNames,
+          itemCounts,
+          total,
+          pieceCount: count,
+        }),
+      });
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        error?: string;
+        closeReason?: string;
+        conflictItems?: string[];
+      };
+      if (!payload.ok) {
+        if (payload.error === "BANNED") {
+          setAccess("banned");
+          setCartOpen(false);
+          return;
+        }
+        if (payload.error === "STORE_CLOSED") {
+          setCloseReason(payload.closeReason ?? "");
+          setAccess("closed");
+          setCartOpen(false);
+          return;
+        }
+        if (payload.error === "ITEM_SOLD_OUT") {
+          const conflicts = Array.isArray(payload.conflictItems) ? payload.conflictItems : [];
+          setSoldOutNames((current) => [...new Set([...current, ...conflicts])]);
+          setSoldOutAlert(conflicts);
+          return;
+        }
+        setSubmitError(payload.error === "GAS_NOT_CONFIGURED" ? "線上預訂尚未完成設定，請稍後再試。" : "訂單沒有送出，請再試一次。");
+        return;
+      }
       const mode = await deliverOrder(orderText);
       setCompleted({ mode, pickupCode, orderText });
       setCartOpen(false);
@@ -189,6 +287,7 @@ export function OrderApp() {
     <div className="min-h-dvh bg-paper text-ink">
       <div className="mx-auto min-h-dvh max-w-lg">
         <SiteHeader profile={profile} />
+        {!completed && access === "open" ? <FreshnessMarquee /> : null}
         <main className="px-4">
           {completed ? (
             <OrderComplete
@@ -204,14 +303,31 @@ export function OrderApp() {
               }}
               onBack={() => setCompleted(null)}
             />
-          ) : (
+          ) : access !== "open" ? (
+              <p className="px-2 py-16 text-center text-sm text-muted">
+                {access === "checking" ? "正在確認門市狀態…" : ""}
+              </p>
+            ) : (
             <MenuBoard
               lines={lines}
-              onSelectSignature={(item) => {
-                setCartOpen(false);
-                setSpecItem(item);
+              soldOut={soldOut}
+              onChangeSimple={(item, delta) => {
+                if (delta > 0 && soldOut.has(item.name)) return;
+                setLines((current) => addSimpleItem(current, item, delta));
+                clearFailure();
               }}
-              onChangeSimple={changeSimple}
+              onSelectZoneA={(item) => {
+                if (soldOut.has(item.name)) return;
+                setCartOpen(false);
+                setComboItem(null);
+                setZoneAItem(item);
+              }}
+              onSelectCombo={(combo) => {
+                if (soldOut.has(combo.name)) return;
+                setCartOpen(false);
+                setZoneAItem(null);
+                setComboItem(combo);
+              }}
             />
           )}
         </main>
@@ -219,42 +335,97 @@ export function OrderApp() {
 
       {toast && !completed ? (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+6.75rem)] z-30 mx-auto max-w-lg px-4">
-          <p role="status" className="rounded-full bg-ink px-4 py-3 text-center text-sm font-medium text-paper shadow-lg">
+          <p role="status" className="rounded-full bg-caramel px-4 py-3 text-center text-sm font-black tracking-wide text-white shadow-lg">
             {toast.text}
           </p>
         </div>
       ) : null}
 
-      {count > 0 && !completed && !cartOpen && !specItem ? (
-        <div className="fixed inset-x-0 bottom-0 z-40">
-          <div className="mx-auto max-w-lg bg-paper/95 px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-sm">
+      {access === "closed" || access === "banned" ? <ShopGate mode={access} closeReason={closeReason} /> : null}
+
+      {soldOutAlert ? (
+        <div className="fixed inset-0 z-[70] flex items-end justify-center bg-ink/45 px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+          <div role="alertdialog" aria-modal="true" aria-labelledby="sold-out-title" className="w-full max-w-lg rounded-3xl bg-white px-5 py-5">
+            <h2 id="sold-out-title" className="text-lg font-bold text-ink">品項剛剛售完</h2>
+            <p className="mt-2 text-sm leading-6 text-ink">
+              抱歉，【{soldOutAlert.join("、")}】剛剛已售完，請從購物車移除後再送出
+            </p>
             <button
               type="button"
-              onClick={openCart}
-              className="flex w-full items-center gap-3 rounded-2xl bg-ink px-3 py-3 text-left text-paper shadow-[0_10px_30px_rgba(28,25,23,0.28)]"
+              onClick={() => setSoldOutAlert(null)}
+              className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white"
             >
-              <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-caramel text-white">
-                <ShoppingBag className="h-5 w-5" aria-hidden="true" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-xs text-[#E7E0D6]">到店現場付款</span>
-                <span className="block text-base font-bold tabular-nums">
-                  {count} 件・NT$ {total}
-                </span>
-              </span>
-              <span className="shrink-0 rounded-full bg-caramel px-3 py-2 text-sm font-bold">查看訂單</span>
+              我知道了
             </button>
           </div>
         </div>
       ) : null}
 
-      <SpecSheet item={specItem} onClose={closeSpec} onConfirm={confirmSpec} />
+      {count > 0 && access === "open" && !completed && !cartOpen && !sheetOpen ? (
+        <div className="fixed inset-x-0 bottom-0 z-40">
+          <div className="mx-auto max-w-lg bg-paper/95 px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-sm">
+            <button
+              type="button"
+              onClick={openCart}
+              className="flex w-full items-center gap-3 rounded-2xl bg-caramel px-3 py-3 text-left text-white shadow-[0_10px_30px_rgba(222,114,42,0.35)]"
+            >
+              <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-white text-caramel">
+                <ShoppingBag className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-bold text-white/85">到店現場付款</span>
+                <span className="block text-base font-bold tabular-nums">
+                  {count} 件・NT$ {total}
+                </span>
+              </span>
+              <span className="shrink-0 rounded-full bg-white px-3 py-2 text-sm font-black tracking-wide text-caramel">查看訂單</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <ZoneASheet
+        item={zoneAItem}
+        soldOut={soldOut}
+        onClose={closeZoneA}
+        onConfirm={(selection) => {
+          if (soldOut.has(selection.item.name) || soldOut.has(selection.sauce.name)) return;
+          const line = createZoneALine({
+            itemId: selection.item.id,
+            name: selection.item.name,
+            basePrice: selection.item.price,
+            sauce: selection.sauce,
+            quantity: selection.quantity,
+          });
+          setLines((current) => upsertLine(current, line));
+          setZoneAItem(null);
+          clearFailure();
+          showToast(`已加入 ${selection.item.name}`);
+        }}
+      />
+      <ComboSheet
+        combo={comboItem}
+        soldOut={soldOut}
+        onClose={closeCombo}
+        onConfirm={(selection) => {
+          const line = createComboLine(selection);
+          if (collectItemNames([line]).some((itemName) => soldOut.has(itemName))) return;
+          setLines((current) => upsertLine(current, line));
+          setComboItem(null);
+          clearFailure();
+          showToast(`已加入 ${selection.combo.name}`);
+        }}
+      />
       <CartDrawer
         open={cartOpen && !completed}
         lines={lines}
+        soldOut={soldOut}
         name={name}
         phone={phone}
         note={note}
+        pickupDay={pickupDay}
+        todayLabel={todayLabel}
+        tomorrowLabel={tomorrowLabel}
         pickup={pickup}
         slots={slots}
         errors={errors}
@@ -265,16 +436,19 @@ export function OrderApp() {
         onNameChange={(value) => {
           nameEdited.current = true;
           setName(value);
+          writeStorage(NAME_KEY, value);
           clearFailure("name");
         }}
         onPhoneChange={(value) => {
           setPhone(value);
+          writeStorage(PHONE_KEY, value);
           clearFailure("phone");
         }}
         onNoteChange={(value) => {
           setNote(value);
           clearFailure();
         }}
+        onPickupDayChange={changePickupDay}
         onPickupChange={(value) => {
           setPickup(value);
           clearFailure("pickup");
@@ -289,4 +463,20 @@ export function OrderApp() {
       />
     </div>
   );
+}
+
+function readStorage(key: string): string {
+  try {
+    return window.localStorage.getItem(key)?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStorage(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    /* 私密瀏覽可能拒絕寫入，訂購人仍可完成本次預訂。 */
+  }
 }

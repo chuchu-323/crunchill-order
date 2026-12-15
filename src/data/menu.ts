@@ -1,177 +1,226 @@
 /**
- * Crunchill 菜單與價格。
- * 改價請改 price；暫時不供應的品項從陣列移除即可。
+ * CRUNCHiLL 菜單與價格。
+ * 改價請改各品項的 price；C 區改 listPrice（單點）與 addonPrice（加購價）。
+ * 不供應的品項從陣列移除即可。
  */
 
-export type MenuCategory = "signature" | "side" | "sauce";
+export const TRUFFLE_UPGRADE_PRICE = 10;
+export const SPARKLING_UPGRADE_PRICE = 10;
 
-export type MenuItem = {
-  id: string;
-  name: string;
-  price: number;
-  blurb: string;
-  category: MenuCategory;
-};
-
-export const FLAVORS = [
-  { id: "classic", name: "經典美式原味" },
-  { id: "spicy", name: "秘製辣味粉" },
+export const FREE_SAUCES = [
+  { id: "buffalo", name: "水牛城辣醬" },
+  { id: "ranch", name: "鄉村田園醬" },
+  { id: "lemongrass", name: "檸檬香茅美乃滋醬" },
+  { id: "smoked-honey", name: "煙燻蜂蜜芥末醬" },
+  { id: "sriracha", name: "是拉差美乃滋辣醬" },
+  { id: "pepper-gravy", name: "黑胡椒奶油肉汁" },
+  { id: "salted-caramel", name: "鹹焦糖辣蜂蜜醬" },
 ] as const;
 
-export type Flavor = (typeof FLAVORS)[number];
-export type FlavorId = Flavor["id"];
+export const TRUFFLE_SAUCE = { id: "truffle", name: "松露酸奶醬" } as const;
 
-export const SIGNATURES = [
-  {
-    id: "cutlet",
-    name: "美式脆皮雞排",
-    price: 110,
-    blurb: "厚切雞排，外皮酥脆、肉質多汁",
-    category: "signature",
-  },
-  {
-    id: "drumsticks",
-    name: "美式酥炸棒腿 2入",
-    price: 95,
-    blurb: "兩支棒腿，金黃現炸",
-    category: "signature",
-  },
-  {
-    id: "tenders",
-    name: "無骨鮮嫩雞柳條 4入",
-    price: 105,
-    blurb: "四條無骨雞柳，方便邊走邊吃",
-    category: "signature",
-  },
-  {
-    id: "platter",
-    name: "美式炸雞翅與腿丁拼盤",
-    price: 125,
-    blurb: "雞翅與腿丁一次帶齊",
-    category: "signature",
-  },
-  {
-    id: "wrap",
-    name: "美式脆皮炸雞捲餅",
-    price: 120,
-    blurb: "脆皮炸雞、生菜與沾醬捲進餅皮",
-    category: "signature",
-  },
-] as const satisfies readonly MenuItem[];
+export type FreeSauceId = (typeof FREE_SAUCES)[number]["id"];
 
-export const SIDES = [
-  {
-    id: "zucchini",
-    name: "厚切酥炸櫛瓜",
-    price: 65,
-    blurb: "厚切櫛瓜，外酥內軟",
-    category: "side",
-  },
-  {
-    id: "eggplant",
-    name: "塔香酥炸茄子",
-    price: 60,
-    blurb: "茄子裹粉，帶九層塔香氣",
-    category: "side",
-  },
-  {
-    id: "mash",
-    name: "招牌綿密薯泥",
-    price: 55,
-    blurb: "奶油薯泥，熱呼呼上桌",
-    category: "side",
-  },
-  {
-    id: "corn",
-    name: "濃郁奶油玉米杯",
-    price: 50,
-    blurb: "甜玉米配奶油，一杯剛剛好",
-    category: "side",
-  },
-] as const satisfies readonly MenuItem[];
+export type SauceChoice =
+  | { kind: "included"; id: FreeSauceId; name: string }
+  | { kind: "truffle"; id: "truffle"; name: string };
 
-export const SAUCES = [
-  {
-    id: "buffalo",
-    name: "水牛城辣醬 (Buffalo)",
-    price: 20,
-    blurb: "",
-    category: "sauce",
-  },
-  {
-    id: "ranch",
-    name: "經典田園醬 (Ranch)",
-    price: 20,
-    blurb: "",
-    category: "sauce",
-  },
-  {
-    id: "lemon-herb",
-    name: "檸檬香草美乃滋",
-    price: 20,
-    blurb: "",
-    category: "sauce",
-  },
-  {
-    id: "honey-mustard",
-    name: "蜂蜜芥末醬",
-    price: 20,
-    blurb: "",
-    category: "sauce",
-  },
-  {
-    id: "pepper-gravy",
-    name: "黑胡椒奶油棕色肉汁",
-    price: 20,
-    blurb: "",
-    category: "sauce",
-  },
-  {
-    id: "truffle",
-    name: "松露酸奶醬",
-    price: 20,
-    blurb: "",
-    category: "sauce",
-  },
-  {
-    id: "sriracha",
-    name: "是拉差辣醬美乃滋",
-    price: 20,
-    blurb: "",
-    category: "sauce",
-  },
-  {
-    id: "salted-caramel",
-    name: "鹹焦糖辣蜂蜜沾醬",
-    price: 20,
-    blurb: "",
-    category: "sauce",
-  },
-] as const satisfies readonly MenuItem[];
+export const CUTLET = {
+  id: "cutlet",
+  name: "CRUNCHiLL 雞排",
+  price: 125,
+  blurb: "使用去骨大雞胸，炸完表面會撒一些香料粉",
+  category: "cutlet",
+} as const;
 
-export type SignatureItem = (typeof SIGNATURES)[number];
-export type SideItem = (typeof SIDES)[number];
-export type SauceItem = (typeof SAUCES)[number];
-export type SauceId = SauceItem["id"];
-export type SimpleItem = SideItem | SauceItem;
+export const ZONE_A = [
+  { id: "drumsticks", name: "滿足大雞腿(兩支)", price: 180, category: "zone-a" },
+  { id: "tenders", name: "脆片雞柳條", price: 180, category: "zone-a" },
+  { id: "bites", name: "酥脆雞腿丁", price: 180, category: "zone-a" },
+  { id: "wings", name: "特製雞翅", price: 180, category: "zone-a" },
+] as const;
 
-export const MENU_SECTIONS = [
+export const ZONE_B = [
+  { id: "eggplant", name: "美式香料茄子", price: 120, category: "zone-b" },
+  { id: "zucchini", name: "爆汁櫛瓜", price: 120, category: "zone-b" },
+  { id: "onion-rings", name: "真。洋蔥圈", price: 120, category: "zone-b" },
+  { id: "fries", name: "超chill 細薯條", price: 120, category: "zone-b" },
+  { id: "cheese-balls", name: "起司薯球", price: 120, category: "zone-b" },
+  { id: "mozzarella", name: "莫札瑞拉起司條", price: 120, category: "zone-b" },
+] as const;
+
+export const ZONE_C = [
+  { id: "mash", name: "叭噗叭噗肉汁薯泥", listPrice: 80, addonPrice: 65, category: "zone-c" },
+  { id: "corn", name: "美墨香甜玉米杯杯", listPrice: 80, addonPrice: 65, category: "zone-c" },
+] as const;
+
+export const DRINKS = [
+  { id: "coke", name: "罐裝可樂", price: 30, category: "drink", inCombo: true },
+  { id: "sprite", name: "罐裝雪碧", price: 30, category: "drink", inCombo: true },
+  { id: "mango", name: "芒果氣泡飲", price: 60, category: "drink", inCombo: false },
+  { id: "guava-orange", name: "芭樂柳橙氣泡飲", price: 60, category: "drink", inCombo: false },
+  { id: "grape-cranberry", name: "葡萄蔓越莓氣泡飲", price: 60, category: "drink", inCombo: false },
+  { id: "tea", name: "無糖茶", price: 40, category: "drink", inCombo: true },
+] as const;
+
+export const COMBOS = [
   {
-    id: "signature",
-    title: "招牌現炸主餐",
-    hint: "點餐後必選口味，並免費任選 1 款沾醬",
-    items: SIGNATURES,
+    id: "solo",
+    name: "單人餐",
+    price: 289,
+    chickenCount: 1,
+    sideCount: 1,
+    drinkCount: 1,
+    extraSauceCount: 0,
+    includesTruffle: false,
+    friesLabel: "超chill 細薯條 1 份",
   },
   {
-    id: "side",
-    title: "特色炸物與熱配菜",
-    hint: "可直接加入購物車，並調整數量",
-    items: SIDES,
+    id: "duo",
+    name: "雙人餐",
+    price: 560,
+    chickenCount: 2,
+    sideCount: 2,
+    drinkCount: 2,
+    extraSauceCount: 0,
+    includesTruffle: false,
+    friesLabel: "雙人份細薯條",
   },
   {
-    id: "sauce",
-    title: "手作靈魂沾醬",
-    hint: "主餐免費附 1 款；單點加購每份 NT$ 20",
-    items: SAUCES,
+    id: "quad",
+    name: "四人餐",
+    price: 999,
+    chickenCount: 4,
+    sideCount: 2,
+    drinkCount: 4,
+    extraSauceCount: 2,
+    includesTruffle: true,
+    friesLabel: "四人份細薯條",
   },
 ] as const;
+
+export const ALA_CARTE_SAUCES = [
+  ...FREE_SAUCES.map((sauce) => ({
+    id: sauce.id,
+    name: sauce.name,
+    price: 30,
+    category: "sauce" as const,
+  })),
+  {
+    id: TRUFFLE_SAUCE.id,
+    name: TRUFFLE_SAUCE.name,
+    price: 40,
+    category: "sauce" as const,
+  },
+];
+
+export type ZoneAItem = (typeof ZONE_A)[number];
+export type ZoneBItem = (typeof ZONE_B)[number];
+export type ZoneCItem = (typeof ZONE_C)[number];
+export type DrinkItem = (typeof DRINKS)[number];
+export type ComboDef = (typeof COMBOS)[number];
+export type AlaCarteSauce = (typeof ALA_CARTE_SAUCES)[number];
+
+export type CatalogSimple =
+  | {
+      id: string;
+      name: string;
+      category: "cutlet" | "zone-b" | "drink" | "sauce";
+      price: number;
+    }
+  | {
+      id: string;
+      name: string;
+      category: "zone-c";
+      listPrice: number;
+      addonPrice: number;
+    };
+
+export function isComboDrink(drink: DrinkItem): drink is DrinkItem & { inCombo: true } {
+  return drink.inCombo;
+}
+
+export const COMBO_DRINKS = DRINKS.filter(isComboDrink);
+
+const SPARKLING_IDS = ["mango", "guava-orange", "grape-cranberry"] as const;
+
+export function isSparklingDrink(id: string): boolean {
+  return (SPARKLING_IDS as readonly string[]).includes(id);
+}
+
+export const SPARKLING_DRINKS = DRINKS.filter((drink) => isSparklingDrink(drink.id));
+
+export function sauceFromValue(value: string): SauceChoice | null {
+  if (value === TRUFFLE_SAUCE.id) {
+    return { kind: "truffle", id: "truffle", name: TRUFFLE_SAUCE.name };
+  }
+  const sauce = FREE_SAUCES.find((item) => item.id === value);
+  if (!sauce) return null;
+  return { kind: "included", id: sauce.id, name: sauce.name };
+}
+
+export function describeSauce(sauce: SauceChoice): string {
+  if (sauce.kind === "truffle") return `升級松露酸奶醬 +$${TRUFFLE_UPGRADE_PRICE}`;
+  return sauce.name;
+}
+
+const SAUCE_HEAT = {
+  buffalo: 2,
+  sriracha: 1,
+  "salted-caramel": 0.5,
+} as const;
+
+const CHEF_PICK_IDS = ["salted-caramel", "tenders", "zucchini"] as const;
+const SPECIAL_IDS = ["eggplant"] as const;
+
+export type HeatLevel = (typeof SAUCE_HEAT)[keyof typeof SAUCE_HEAT];
+
+export function sauceHeat(id: string): HeatLevel | null {
+  if (Object.prototype.hasOwnProperty.call(SAUCE_HEAT, id)) {
+    return SAUCE_HEAT[id as keyof typeof SAUCE_HEAT];
+  }
+  return null;
+}
+
+export function isChefPick(id: string): boolean {
+  return (CHEF_PICK_IDS as readonly string[]).includes(id);
+}
+
+export function isSpecialItem(id: string): boolean {
+  return (SPECIAL_IDS as readonly string[]).includes(id);
+}
+
+/** 下拉選單無法放圖示時，用文字帶出同樣的帶辣感、推薦與 special。 */
+export function markedName(id: string, name: string): string {
+  const notes: string[] = [];
+  const heat = sauceHeat(id);
+  if (heat === 2) notes.push("較有存在感");
+  else if (heat === 1) notes.push("帶點辣感");
+  else if (heat === 0.5) notes.push("溫和微辣");
+  if (isChefPick(id)) notes.push("主廚推薦");
+  if (isSpecialItem(id)) notes.push("special");
+  return notes.length > 0 ? `${name}（${notes.join("・")}）` : name;
+}
+
+export const MENU_NAV = [
+  { id: "cutlet", label: "招牌單點" },
+  { id: "zone-a", label: "A區" },
+  { id: "zone-b", label: "B區" },
+  { id: "zone-c", label: "C區" },
+  { id: "drinks", label: "飲品" },
+  { id: "combos", label: "超爽套餐" },
+  { id: "sauces", label: "醬料" },
+] as const;
+
+export const FRIES_NAME = ZONE_B.find((item) => item.id === "fries")?.name ?? "超chill 細薯條";
+
+/** 後台庫存卡片使用的品項名稱，順序與菜單分類一致。 */
+export const INVENTORY_GROUPS: { title: string; names: readonly string[] }[] = [
+  { title: "招牌單點", names: [CUTLET.name] },
+  { title: "Ａ區 CRUNCHiLL 獨家炸雞區", names: ZONE_A.map((item) => item.name) },
+  { title: "B區 CRUNCHiLL 快樂點心區", names: ZONE_B.map((item) => item.name) },
+  { title: "C區 CRUNCHiLL 副食區", names: ZONE_C.map((item) => item.name) },
+  { title: "飲品", names: DRINKS.map((item) => item.name) },
+  { title: "CRUNCHiLL 超爽套餐", names: COMBOS.map((item) => item.name) },
+  { title: "單點 美式醬料區", names: ALA_CARTE_SAUCES.map((item) => item.name) },
+];

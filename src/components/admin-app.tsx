@@ -1,0 +1,622 @@
+"use client";
+
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { INVENTORY_GROUPS } from "@/data/menu";
+import type { ShopReport, StoredOrder, StrikeRecord } from "@/lib/reports";
+import type { StoreStatus } from "@/lib/shop-records";
+
+const CLOSE_REASONS = ["今日已打烊休息", "換油整理中", "今日鮮雞已售完，提早打烊"] as const;
+
+type DashboardData = {
+  store: StoreStatus;
+  orders: StoredOrder[];
+  strikes: StrikeRecord[];
+  report: ShopReport;
+};
+
+export function AdminApp() {
+  const [phase, setPhase] = useState<"loading" | "login" | "ready">("loading");
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [loadError, setLoadError] = useState("");
+
+  async function load() {
+    const response = await fetch("/api/admin/data", { cache: "no-store" });
+    if (response.status === 401) {
+      setPhase("login");
+      setData(null);
+      return;
+    }
+    const payload = (await response.json()) as { ok?: boolean; error?: string } & Partial<DashboardData>;
+    if (!response.ok || !payload.ok || !payload.store || !payload.report) {
+      setLoadError(errorText(payload.error));
+      setPhase("ready");
+      return;
+    }
+    setData({
+      store: payload.store,
+      orders: payload.orders ?? [],
+      strikes: payload.strikes ?? [],
+      report: payload.report,
+    });
+    setLoadError("");
+    setPhase("ready");
+  }
+
+  useEffect(() => {
+    void load().catch(() => {
+      setLoadError("後台資料沒有載入，請再試一次。");
+      setPhase("ready");
+    });
+  }, []);
+
+  if (phase === "loading") {
+    return <Shell><p className="text-sm text-muted">正在確認登入狀態…</p></Shell>;
+  }
+  if (phase === "login") {
+    return (
+      <Shell>
+        <LoginCard
+          onSuccess={() => {
+            setPhase("loading");
+            void load();
+          }}
+        />
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell>
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h1 className="text-xl font-bold text-ink">營運後台</h1>
+        <button
+          type="button"
+          onClick={() => {
+            void fetch("/api/admin/logout", { method: "POST" }).then(() => {
+              setData(null);
+              setPhase("login");
+            });
+          }}
+          className="h-11 rounded-xl border border-stroke bg-white px-4 text-sm font-bold text-ink"
+        >
+          登出
+        </button>
+      </div>
+      {loadError ? <p className="mb-4 rounded-2xl bg-[#FFF4EC] px-4 py-3 text-sm font-medium text-[#9F2D12]">{loadError}</p> : null}
+      {data ? <Dashboard data={data} onReload={load} /> : null}
+    </Shell>
+  );
+}
+
+function Dashboard({ data, onReload }: { data: DashboardData; onReload: () => Promise<void> }) {
+  return (
+    <div className="space-y-4 pb-16">
+      <StoreConsole store={data.store} onReload={onReload} />
+      <InventoryPanel soldOutItems={data.store.soldOutItems} onReload={onReload} />
+      <ReportPanel report={data.report} />
+      <OrderList orders={data.orders} onReload={onReload} />
+      <Blacklist strikes={data.strikes} onReload={onReload} />
+    </div>
+  );
+}
+
+function StoreConsole({ store, onReload }: { store: StoreStatus; onReload: () => Promise<void> }) {
+  const [reason, setReason] = useState(store.closeReason);
+  const [custom, setCustom] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const nextReason = custom.trim() || reason;
+
+  async function toggle(isOpen: boolean) {
+    setBusy(true);
+    setError("");
+    const response = await fetch("/api/admin/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "set_store_status", isOpen, closeReason: isOpen ? "" : nextReason }),
+    });
+    setBusy(false);
+    if (!response.ok) {
+      setError("狀態沒有切換，請再試一次。");
+      return;
+    }
+    await onReload();
+  }
+
+  return (
+    <section className="rounded-3xl border border-[#E7C3B0] bg-white p-4">
+      <h2 className="text-base font-bold text-ink">門市營業狀態控制台</h2>
+      <p className="mt-3 text-lg font-bold text-ink">
+        {store.isOpen ? "🟢 營業中｜開放線上預訂" : "🔴 休息中／已打烊｜已暫停線上預訂"}
+      </p>
+      {!store.isOpen && store.closeReason ? (
+        <p className="mt-2 inline-flex rounded-full bg-[#FFF4EC] px-3 py-1 text-sm font-bold text-caramel">{store.closeReason}</p>
+      ) : null}
+      <p className="mt-2 text-sm text-muted">最後切換：{formatTaipei(store.updatedAt)}</p>
+      {store.isOpen ? (
+        <div className="mt-4 space-y-3">
+          <div className="flex flex-wrap gap-2">
+            {CLOSE_REASONS.map((item) => (
+              <button
+                key={item}
+                type="button"
+                aria-pressed={reason === item && custom.trim().length === 0}
+                onClick={() => {
+                  setReason(item);
+                  setCustom("");
+                }}
+                className={`rounded-full border px-3 py-2 text-sm font-semibold ${
+                  reason === item && custom.trim().length === 0
+                    ? "border-caramel bg-[#FFF4EC] text-caramel"
+                    : "border-stroke bg-paper text-ink"
+                }`}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+          <input
+            value={custom}
+            onChange={(event) => setCustom(event.target.value.slice(0, 80))}
+            placeholder="或輸入自訂原因"
+            className="h-12 w-full rounded-xl border border-stroke bg-white px-3 text-base text-ink outline-none focus:border-caramel"
+          />
+          <button
+            type="button"
+            disabled={busy || nextReason.length === 0}
+            onClick={() => void toggle(false)}
+            className="h-12 w-full rounded-xl bg-[#9F2D12] text-sm font-bold text-white disabled:opacity-40"
+          >
+            切換為休息中（暫停預訂）
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void toggle(true)}
+          className="mt-4 h-12 w-full rounded-xl bg-[#3F7D4E] text-sm font-bold text-white disabled:opacity-40"
+        >
+          切換為營業中（開放預訂）
+        </button>
+      )}
+      {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+    </section>
+  );
+}
+
+function InventoryPanel({ soldOutItems, onReload }: { soldOutItems: string[]; onReload: () => Promise<void> }) {
+  const [draft, setDraft] = useState<string[]>(soldOutItems);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const savedKey = soldOutItems.join("\n");
+  useEffect(() => {
+    setDraft(soldOutItems);
+  }, [savedKey, soldOutItems]);
+  const dirty = useMemo(() => draft.join("\n") !== savedKey, [draft, savedKey]);
+
+  async function save(names: string[]) {
+    setBusy(true);
+    setError("");
+    const response = await fetch("/api/admin/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "set_sold_out", soldOutItems: names }),
+    });
+    setBusy(false);
+    if (!response.ok) {
+      setError("庫存狀態沒有儲存，請再試一次。");
+      return;
+    }
+    await onReload();
+  }
+
+  function toggle(name: string) {
+    setDraft((current) => (current.includes(name) ? current.filter((item) => item !== name) : [...current, name]));
+  }
+
+  return (
+    <section className="rounded-3xl border border-stroke bg-white p-4">
+      <div className="flex items-start justify-between gap-3">
+        <h2 className="text-base font-bold text-ink">品項庫存與今日售完管理</h2>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void save([])}
+          className="shrink-0 rounded-xl border border-[#3F7D4E] px-3 py-2 text-xs font-bold text-[#3F7D4E] disabled:opacity-40"
+        >
+          全部恢復供應（開店重置）
+        </button>
+      </div>
+      <div className="mt-4 space-y-5">
+        {INVENTORY_GROUPS.map((group) => (
+          <div key={group.title}>
+            <h3 className="text-sm font-bold text-muted">{group.title}</h3>
+            <ul className="mt-2 grid grid-cols-1 gap-2 min-[520px]:grid-cols-2">
+              {group.names.map((name) => {
+                const sold = draft.includes(name);
+                return (
+                  <li key={name}>
+                    <button
+                      type="button"
+                      aria-pressed={sold}
+                      onClick={() => toggle(name)}
+                      className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-3 py-3 text-left ${
+                        sold ? "border-[#E7B4A8] bg-[#FFF4EC]" : "border-[#CDE5D3] bg-[#F3FAF5]"
+                      }`}
+                    >
+                      <span className="text-sm font-bold text-ink">{name}</span>
+                      <span className={`text-xs font-bold ${sold ? "text-[#9F2D12]" : "text-[#3F7D4E]"}`}>
+                        {sold ? "已售完" : "供應中"}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        disabled={busy || !dirty}
+        onClick={() => void save(draft)}
+        className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40"
+      >
+        儲存庫存狀態
+      </button>
+      {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+    </section>
+  );
+}
+
+function ReportPanel({ report }: { report: ShopReport }) {
+  return (
+    <section className="space-y-4">
+      <div className="grid grid-cols-1 gap-3 min-[520px]:grid-cols-2">
+        <MetricCard title="當週銷貨總金額" amount={report.week.revenue} count={report.week.orders} />
+        <MetricCard title="當月銷貨總金額" amount={report.month.revenue} count={report.month.orders} />
+      </div>
+      <div className="rounded-3xl border border-stroke bg-white p-4">
+        <h2 className="text-base font-bold text-ink">隔月對比（本月 vs 上月）</h2>
+        <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
+          <MomCell label="營收" current={report.month.revenue} previous={report.previousMonth.revenue} pct={report.mom.revenuePct} money />
+          <MomCell label="單數" current={report.month.orders} previous={report.previousMonth.orders} pct={report.mom.ordersPct} />
+          <MomCell label="件數" current={report.month.pieces} previous={report.previousMonth.pieces} pct={report.mom.piecesPct} />
+        </dl>
+      </div>
+      <div className="rounded-3xl border border-stroke bg-white p-4">
+        <h2 className="text-base font-bold text-ink">各品項本月與上月銷量</h2>
+        {report.itemCompare.length === 0 ? (
+          <p className="mt-3 text-sm text-muted">這個月和上個月都還沒有可計入的訂單。</p>
+        ) : (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[24rem] text-left text-sm">
+              <thead className="text-xs text-muted">
+                <tr>
+                  <th className="py-2 font-semibold">品項</th>
+                  <th className="py-2 font-semibold">本月</th>
+                  <th className="py-2 font-semibold">上月</th>
+                  <th className="py-2 font-semibold">增減</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.itemCompare.map((item) => (
+                  <tr key={item.name} className="border-t border-stroke">
+                    <td className="py-2 font-medium text-ink">{item.name}</td>
+                    <td className="py-2 tabular-nums">{item.current}</td>
+                    <td className="py-2 tabular-nums">{item.previous}</td>
+                    <td className="py-2 tabular-nums">{item.current - item.previous}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      <ChartCard title="各品項銷量排行">
+        <BarList rows={report.itemRanking.map((item) => ({ label: item.name, value: item.count }))} />
+      </ChartCard>
+      <ChartCard title="訂單訂購時間分布（24 小時制）">
+        <HourBars hours={report.orderHours} />
+      </ChartCard>
+      <ChartCard title="訂單領取時間分布">
+        <HourBars hours={report.pickupHours} />
+      </ChartCard>
+    </section>
+  );
+}
+
+function OrderList({ orders, onReload }: { orders: StoredOrder[]; onReload: () => Promise<void> }) {
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  async function mark(orderId: string) {
+    setError("");
+    const response = await fetch("/api/admin/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "mark_noshow", orderId }),
+    });
+    setPendingId(null);
+    if (!response.ok) {
+      setError("棄單沒有標記，請再試一次。");
+      return;
+    }
+    await onReload();
+  }
+
+  return (
+    <section className="rounded-3xl border border-stroke bg-white p-4">
+      <h2 className="text-base font-bold text-ink">最新訂單</h2>
+      {orders.length === 0 ? <p className="mt-3 text-sm text-muted">還沒有訂單。</p> : null}
+      <ul className="mt-3 space-y-3">
+        {orders.map((order) => (
+          <li key={order.id} className="rounded-2xl border border-stroke px-3 py-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-bold text-ink">{order.name || "未填稱呼"} · {order.phone}</p>
+                <p className="mt-1 text-xs text-muted">{formatTaipei(order.createdAt)} · 取餐 {order.pickupDate} {order.pickupLabel}</p>
+                <p className="mt-1 text-sm leading-5 text-ink">{order.itemSummary}</p>
+                <p className="mt-1 text-sm font-bold tabular-nums text-caramel">NT$ {order.total.toLocaleString("zh-TW")} · {order.status}</p>
+              </div>
+              {order.status === "已棄單" ? null : pendingId === order.id ? (
+                <button type="button" onClick={() => void mark(order.id)} className="h-11 shrink-0 rounded-xl bg-[#9F2D12] px-3 text-xs font-bold text-white">
+                  確定標記棄單
+                </button>
+              ) : (
+                <button type="button" onClick={() => setPendingId(order.id)} className="h-11 shrink-0 rounded-xl border border-[#E7B4A8] px-3 text-xs font-bold text-[#9F2D12]">
+                  標記棄單
+                </button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+    </section>
+  );
+}
+
+function Blacklist({ strikes, onReload }: { strikes: StrikeRecord[]; onReload: () => Promise<void> }) {
+  const [pending, setPending] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  async function unban(strike: StrikeRecord) {
+    setError("");
+    const response = await fetch("/api/admin/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "unban_user",
+        userId: strike.kind === "userId" ? strike.value : "",
+        phone: strike.kind === "phone" ? strike.value : "",
+      }),
+    });
+    setPending(null);
+    if (!response.ok) {
+      setError("黑名單沒有解除，請再試一次。");
+      return;
+    }
+    await onReload();
+  }
+
+  return (
+    <section className="rounded-3xl border border-stroke bg-white p-4">
+      <h2 className="text-base font-bold text-ink">黑名單與異常紀錄</h2>
+      <p className="mt-1 text-sm leading-6 text-muted">LINE ID 或聯絡電話任一累計 2 次棄單即鎖定。解除會把該識別碼的次數歸零。</p>
+      {strikes.length === 0 ? <p className="mt-3 text-sm text-muted">目前沒有棄單紀錄。</p> : null}
+      <ul className="mt-3 space-y-3">
+        {strikes.map((strike) => {
+          const key = `${strike.kind}:${strike.value}`;
+          return (
+            <li key={key} className="flex items-center justify-between gap-3 rounded-2xl border border-stroke px-3 py-3">
+              <div>
+                <p className="text-sm font-bold text-ink">{strike.kind === "userId" ? "LINE ID" : "聯絡電話"} {strike.value}</p>
+                <p className="mt-1 text-xs font-semibold text-[#9F2D12]">
+                  棄單 {strike.count} 次{strike.count >= 2 ? " · 已鎖定" : ""}
+                </p>
+              </div>
+              {pending === key ? (
+                <button type="button" onClick={() => void unban(strike)} className="h-11 shrink-0 rounded-xl bg-[#3F7D4E] px-3 text-xs font-bold text-white">
+                  確定歸零
+                </button>
+              ) : (
+                <button type="button" onClick={() => setPending(key)} className="h-11 shrink-0 rounded-xl border border-stroke px-3 text-xs font-bold text-ink">
+                  解除黑名單（歸零）
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+    </section>
+  );
+}
+
+function LoginCard({ onSuccess }: { onSuccess: () => void }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    const response = await fetch("/api/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    setBusy(false);
+    if (response.ok) {
+      onSuccess();
+      return;
+    }
+    const payload = (await response.json()) as { error?: string };
+    setError(payload.error === "ADMIN_NOT_CONFIGURED" ? "尚未設定 ADMIN_USERNAME 與 ADMIN_PASSWORD。" : "帳號或密碼不正確。");
+  }
+
+  return (
+    <form onSubmit={(event) => void submit(event)} className="mx-auto max-w-sm rounded-3xl border border-[#E7C3B0] bg-white p-5">
+      <h1 className="text-xl font-bold text-ink">合夥人登入</h1>
+      <label className="mt-4 block text-sm font-bold text-ink">
+        帳號
+        <input
+          name="username"
+          autoComplete="username"
+          value={username}
+          onChange={(event) => setUsername(event.target.value)}
+          className="mt-2 h-12 w-full rounded-xl border border-stroke px-3 text-base font-medium outline-none focus:border-caramel"
+        />
+      </label>
+      <label className="mt-3 block text-sm font-bold text-ink">
+        密碼
+        <input
+          name="password"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          className="mt-2 h-12 w-full rounded-xl border border-stroke px-3 text-base font-medium outline-none focus:border-caramel"
+        />
+      </label>
+      {error ? <p className="mt-3 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+      <button type="submit" disabled={busy} className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40">
+        登入
+      </button>
+    </form>
+  );
+}
+
+function Shell({ children }: { children: ReactNode }) {
+  return (
+    <main className="min-h-dvh bg-paper px-4 py-6 text-ink">
+      <div className="mx-auto max-w-3xl">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <a
+            href="/"
+            className="inline-flex h-12 items-center rounded-full bg-caramel px-5 text-sm font-black tracking-wide text-white"
+          >
+            回到點餐
+          </a>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/brand/logo-on-white.jpg" alt="CRUNCHiLL" className="h-16 w-auto object-contain" />
+        </div>
+        {children}
+      </div>
+    </main>
+  );
+}
+
+function MetricCard({ title, amount, count }: { title: string; amount: number; count: number }) {
+  return (
+    <article className="rounded-3xl border border-stroke bg-white p-4">
+      <h2 className="text-sm font-bold text-muted">{title}</h2>
+      <p className="mt-2 text-2xl font-bold tabular-nums text-ink">NT$ {amount.toLocaleString("zh-TW")}</p>
+      <p className="mt-1 text-sm text-muted">{count} 單</p>
+    </article>
+  );
+}
+
+function MomCell({
+  label,
+  current,
+  previous,
+  pct,
+  money = false,
+}: {
+  label: string;
+  current: number;
+  previous: number;
+  pct: number | null;
+  money?: boolean;
+}) {
+  const format = (value: number) => (money ? `NT$ ${value.toLocaleString("zh-TW")}` : String(value));
+  return (
+    <div className="rounded-2xl bg-sand px-2 py-3">
+      <dt className="text-xs font-bold text-muted">{label}</dt>
+      <dd className="mt-1 text-sm font-bold tabular-nums text-ink">{format(current)}</dd>
+      <dd className="text-xs tabular-nums text-muted">上月 {format(previous)}</dd>
+      <dd className={`mt-1 text-xs font-bold ${pct !== null && pct < 0 ? "text-[#9F2D12]" : "text-caramel"}`}>{formatPct(pct)}</dd>
+    </div>
+  );
+}
+
+function ChartCard({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="rounded-3xl border border-stroke bg-white p-4">
+      <h2 className="text-base font-bold text-ink">{title}</h2>
+      <div className="mt-4">{children}</div>
+    </section>
+  );
+}
+
+function BarList({ rows }: { rows: { label: string; value: number }[] }) {
+  if (rows.length === 0) return <p className="text-sm text-muted">本月還沒有可計入的品項。</p>;
+  const max = Math.max(...rows.map((row) => row.value), 1);
+  return (
+    <ul className="space-y-3">
+      {rows.map((row) => (
+        <li key={row.label}>
+          <div className="mb-1 flex items-center justify-between gap-3 text-xs">
+            <span className="font-semibold text-ink">{row.label}</span>
+            <span className="tabular-nums text-muted">{row.value}</span>
+          </div>
+          <div className="h-2.5 rounded-full bg-sand">
+            <div className="h-2.5 rounded-full bg-caramel" style={{ width: `${(row.value / max) * 100}%` }} />
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function HourBars({ hours }: { hours: number[] }) {
+  const max = Math.max(...hours, 1);
+  const total = hours.reduce((sum, value) => sum + value, 0);
+  if (total === 0) return <p className="text-sm text-muted">本月還沒有可分布的訂單。</p>;
+  return (
+    <div className="flex h-40 items-end gap-1">
+      {hours.map((value, hour) => (
+        <div key={hour} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end">
+          <div
+            className="w-full rounded-t bg-caramel"
+            style={{ height: value === 0 ? "0px" : `${Math.max((value / max) * 100, 8)}%` }}
+            title={`${hour}:00 ${value} 單`}
+          />
+          <span className="mt-1 text-[10px] tabular-nums text-muted">{hour}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function formatPct(value: number | null): string {
+  if (value === null) return "上月無資料";
+  const rounded = Math.round(value * 10) / 10;
+  const sign = rounded > 0 ? "+" : "";
+  return `${sign}${rounded.toFixed(1)}%`;
+}
+
+function formatTaipei(iso: string): string {
+  const date = new Date(iso);
+  if (!iso || Number.isNaN(date.getTime())) return "尚無紀錄";
+  return new Intl.DateTimeFormat("zh-TW", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
+function errorText(code: string | undefined): string {
+  if (code === "GAS_NOT_CONFIGURED") return "尚未設定 GAS_WEBAPP_URL，後台還無法讀寫試算表。";
+  if (code === "UNAUTHORIZED") return "請重新登入。";
+  return "試算表沒有回應，請確認 Apps Script 已部署。";
+}

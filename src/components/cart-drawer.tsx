@@ -3,23 +3,33 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Trash, X } from "lucide-react";
 import { copyText } from "@/lib/copy-text";
+import { lineHitsSoldOut } from "@/lib/availability";
 import {
-  lineDetail,
+  cartHasNonC,
+  lineNotes,
+  lineUnitPrice,
   orderCount,
   orderTotal,
   type CartLine,
   type CheckoutErrors,
+  type PickupDay,
   type PickupSlot,
 } from "@/lib/order";
 import { QtyStepper } from "@/components/qty-stepper";
+import { StoreNotices } from "@/components/store-notices";
 import { useBodyScrollLock } from "@/components/use-body-scroll-lock";
+import { loyaltyHint } from "@/lib/loyalty";
 
 type CartDrawerProps = {
   open: boolean;
   lines: readonly CartLine[];
+  soldOut: ReadonlySet<string>;
   name: string;
   phone: string;
   note: string;
+  pickupDay: PickupDay;
+  todayLabel: string;
+  tomorrowLabel: string;
   pickup: string;
   slots: readonly PickupSlot[];
   errors: CheckoutErrors;
@@ -30,6 +40,7 @@ type CartDrawerProps = {
   onNameChange: (value: string) => void;
   onPhoneChange: (value: string) => void;
   onNoteChange: (value: string) => void;
+  onPickupDayChange: (day: PickupDay) => void;
   onPickupChange: (value: string) => void;
   onQuantityChange: (lineId: string, quantity: number) => void;
   onSubmit: () => void;
@@ -54,9 +65,13 @@ export function CartDrawer(props: CartDrawerProps) {
 
 function CartDrawerPanel({
   lines,
+  soldOut,
   name,
   phone,
   note,
+  pickupDay,
+  todayLabel,
+  tomorrowLabel,
   pickup,
   slots,
   errors,
@@ -67,6 +82,7 @@ function CartDrawerPanel({
   onNameChange,
   onPhoneChange,
   onNoteChange,
+  onPickupDayChange,
   onPickupChange,
   onQuantityChange,
   onSubmit,
@@ -78,6 +94,8 @@ function CartDrawerPanel({
   const noteId = useId();
   const count = orderCount(lines);
   const total = orderTotal(lines);
+  const pointsHint = loyaltyHint(total);
+  const hasNonC = cartHasNonC(lines);
   const fieldHint = errors.name || errors.phone || errors.pickup;
 
   useEffect(() => {
@@ -123,47 +141,61 @@ function CartDrawerPanel({
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+            <StoreNotices />
+
             {lines.length === 0 ? (
-              <p className="rounded-2xl bg-sand px-4 py-6 text-center text-sm text-muted">
+              <p className="mt-4 rounded-2xl bg-sand px-4 py-6 text-center text-sm text-muted">
                 {errors.cart ?? "購物車是空的，請先選擇餐點。"}
               </p>
             ) : (
-              <ul className="space-y-3">
-                {lines.map((line) => (
-                  <li key={line.lineId} className="rounded-2xl border border-stroke bg-paper p-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="font-bold leading-6 text-ink">{line.name}</p>
-                        <p className="mt-1 text-sm leading-5 text-muted">{lineDetail(line)}</p>
+              <ul className="mt-4 space-y-3">
+                {lines.map((line) => {
+                  const unit = lineUnitPrice(line, hasNonC);
+                  const notes = lineNotes(line, hasNonC);
+                  return (
+                    <li key={line.lineId} className="rounded-2xl border border-stroke bg-paper p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-bold leading-6 text-ink">{line.name}</p>
+                          {lineHitsSoldOut(line, soldOut) ? (
+                            <p className="mt-1 text-xs font-bold text-[#9F2D12]">今日已售完，請先移除</p>
+                          ) : null}
+                          {notes.map((noteText, index) => (
+                            <p key={`${line.lineId}-${index}`} className="mt-1 text-sm leading-5 text-muted">
+                              {noteText}
+                            </p>
+                          ))}
+                          {line.quantity > 1 ? (
+                            <p className="mt-1 text-xs text-muted tabular-nums">單價 NT$ {unit}</p>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onQuantityChange(line.lineId, 0)}
+                          aria-label={`移除${line.name}`}
+                          className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-muted"
+                        >
+                          <Trash className="h-5 w-5" aria-hidden="true" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onQuantityChange(line.lineId, 0)}
-                        aria-label={`移除${line.name}`}
-                        className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-muted"
-                      >
-                        <Trash className="h-5 w-5" aria-hidden="true" />
-                      </button>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between gap-3">
-                      <QtyStepper
-                        quantity={line.quantity}
-                        min={0}
-                        onDecrease={() => onQuantityChange(line.lineId, line.quantity - 1)}
-                        onIncrease={() => onQuantityChange(line.lineId, line.quantity + 1)}
-                      />
-                      <p className="text-base font-bold tabular-nums text-ink">
-                        NT$ {line.unitPrice * line.quantity}
-                      </p>
-                    </div>
-                  </li>
-                ))}
+                      <div className="mt-3 flex items-center justify-between gap-3">
+                        <QtyStepper
+                          quantity={line.quantity}
+                          min={0}
+                          onDecrease={() => onQuantityChange(line.lineId, line.quantity - 1)}
+                          onIncrease={() => onQuantityChange(line.lineId, line.quantity + 1)}
+                        />
+                        <p className="text-base font-bold tabular-nums text-ink">NT$ {unit * line.quantity}</p>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
 
             <div className="mt-5 space-y-4">
               <label className="block" htmlFor={nameId}>
-                <span className="text-sm font-bold text-ink">取餐人姓名</span>
+                <span className="text-sm font-bold text-ink">訂購人稱呼</span>
                 <input
                   id={nameId}
                   name="name"
@@ -172,14 +204,14 @@ function CartDrawerPanel({
                   value={name}
                   onChange={(event) => onNameChange(event.target.value)}
                   aria-invalid={errors.name !== undefined}
-                  placeholder="取餐人姓名"
+                  placeholder="例如：王先生 / 陳小姐"
                   className={inputClass(errors.name !== undefined)}
                 />
                 {errors.name ? <FieldError>{errors.name}</FieldError> : null}
               </label>
 
               <label className="block" htmlFor={phoneId}>
-                <span className="text-sm font-bold text-ink">聯絡手機號碼</span>
+                <span className="text-sm font-bold text-ink">聯絡手機</span>
                 <input
                   id={phoneId}
                   name="tel"
@@ -196,6 +228,24 @@ function CartDrawerPanel({
                 <span className="mt-1 block text-xs leading-5 text-muted">到店時以此號碼核對取餐</span>
                 {errors.phone ? <FieldError>{errors.phone}</FieldError> : null}
               </label>
+
+              <fieldset>
+                <legend className="text-sm font-bold text-ink">取餐日期</legend>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <DateChoice
+                    selected={pickupDay === "today"}
+                    title="當日預訂"
+                    date={todayLabel}
+                    onClick={() => onPickupDayChange("today")}
+                  />
+                  <DateChoice
+                    selected={pickupDay === "tomorrow"}
+                    title="隔日預訂"
+                    date={tomorrowLabel}
+                    onClick={() => onPickupDayChange("tomorrow")}
+                  />
+                </div>
+              </fieldset>
 
               <label className="block" htmlFor={pickupId}>
                 <span className="text-sm font-bold text-ink">預計取餐時段</span>
@@ -231,7 +281,7 @@ function CartDrawerPanel({
                   maxLength={200}
                   value={note}
                   onChange={(event) => onNoteChange(event.target.value)}
-                  placeholder="例如：不要辣粉、醬料分開裝"
+                  placeholder="例如：醬料分開裝"
                   className="mt-2 w-full resize-none rounded-xl border border-stroke bg-white px-3 py-3 text-base leading-6 text-ink outline-none focus:border-caramel"
                 />
               </label>
@@ -245,6 +295,11 @@ function CartDrawerPanel({
               <span className="text-sm text-muted">{count} 件・到店現場付款</span>
               <span className="text-xl font-bold tabular-nums text-ink">NT$ {total}</span>
             </div>
+            {pointsHint ? (
+              <p className="mb-3 rounded-xl bg-sand px-3 py-2 text-sm font-bold leading-5 text-caramel">
+                {pointsHint}
+              </p>
+            ) : null}
             {submitError ? (
               <p role="alert" className="mb-2 text-sm font-medium text-[#9F2D12]">
                 {submitError}
@@ -258,7 +313,7 @@ function CartDrawerPanel({
             <button
               type="submit"
               disabled={submitting || lines.length === 0}
-              className="flex h-14 w-full items-center justify-center rounded-2xl bg-caramel px-3 text-base font-bold text-white active:scale-[0.98] disabled:bg-[#E7C3B0] disabled:active:scale-100"
+              className="flex h-14 w-full items-center justify-center rounded-2xl bg-caramel px-3 text-base font-black tracking-wide text-white active:scale-[0.98] disabled:bg-[#F0C2A4] disabled:active:scale-100"
             >
               {submitting ? "送出中…" : "確認送出預訂（到店現場付款）"}
             </button>
@@ -266,6 +321,32 @@ function CartDrawerPanel({
         </form>
       </div>
     </div>
+  );
+}
+
+function DateChoice({
+  selected,
+  title,
+  date,
+  onClick,
+}: {
+  selected: boolean;
+  title: string;
+  date: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className={`min-h-14 rounded-2xl border px-3 py-2 text-left ${
+        selected ? "border-caramel bg-[#FFF4EC] ring-2 ring-caramel" : "border-stroke bg-white"
+      }`}
+    >
+      <span className="block text-sm font-bold text-ink">{title}</span>
+      <span className="mt-0.5 block text-xs text-muted tabular-nums">{date || " "}</span>
+    </button>
   );
 }
 

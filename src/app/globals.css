@@ -2,22 +2,22 @@
 
 :root {
   color-scheme: light;
-  --background: #faf7f2;
-  --foreground: #1c1917;
+  --background: #ffffff;
+  --foreground: #2c211c;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --color-paper: #faf7f2;
-  --color-ink: #1c1917;
-  --color-caramel: #d95d1e;
+  --color-paper: #ffffff;
+  --color-ink: #2c211c;
+  --color-caramel: #de722a;
   --color-card: #ffffff;
-  --color-stroke: #e7e0d6;
-  --color-muted: #78716c;
-  --color-sand: #f3ebe1;
-  --font-sans: var(--font-geist-sans), "PingFang TC", "Hiragino Sans CNS", "Noto Sans TC",
-    "Microsoft JhengHei", sans-serif;
+  --color-stroke: #f0d3c0;
+  --color-muted: #8a6452;
+  --color-sand: #fff4ec;
+  --font-sans: "PingFang TC", "Hiragino Sans CNS", "Noto Sans TC", "Microsoft JhengHei",
+    var(--font-geist-sans), sans-serif;
 }
 
 html {
@@ -58,6 +58,32 @@ textarea {
 }
 
 :focus-visible {
-  outline: 2px solid #d95d1e;
+  outline: 2px solid #de722a;
   outline-offset: 2px;
+}
+
+h1,
+h2,
+h3,
+button {
+  letter-spacing: 0.01em;
+}
+
+@keyframes freshness-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.freshness-marquee {
+  animation: freshness-marquee 28s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .freshness-marquee {
+    animation: none;
+  }
 }

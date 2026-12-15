@@ -3,6 +3,7 @@
 export type LineProfile = {
   displayName: string;
   pictureUrl: string | null;
+  userId: string;
 };
 
 type LiffClient = (typeof import("@line/liff"))["default"];
@@ -55,6 +56,7 @@ async function boot(): Promise<LineProfile | null> {
     return {
       displayName: profile.displayName.trim() || "LINE 好友",
       pictureUrl: pictureUrl ? pictureUrl : null,
+      userId: profile.userId.trim(),
     };
   } catch {
     liffClient = null;

@@ -50,7 +50,7 @@ export function OrderComplete({
         <button
           type="button"
           onClick={onCloseWindow}
-          className="mt-6 flex h-14 w-full items-center justify-center rounded-2xl bg-caramel text-base font-bold text-white active:scale-[0.98]"
+          className="mt-6 flex h-14 w-full items-center justify-center rounded-2xl bg-caramel text-base font-black tracking-wide text-white active:scale-[0.98]"
         >
           關閉視窗
         </button>
@@ -64,7 +64,7 @@ export function OrderComplete({
                 setCopyFailed(!ok);
               });
             }}
-            className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-caramel text-base font-bold text-white active:scale-[0.98]"
+            className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-caramel text-base font-black tracking-wide text-white active:scale-[0.98]"
           >
             <Copy className="h-5 w-5" aria-hidden="true" />
             一鍵複製訂單明細
