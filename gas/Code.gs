@@ -7,30 +7,26 @@
  * 3. 把網路應用程式網址填進 Next.js 的 GAS_WEBAPP_URL。
  * 4. 後台帳密填 ADMIN_USERNAME、ADMIN_PASSWORD。
  *
- * 試算表會自動建立「門市狀態」「訂單」「棄單計次」三個工作表。
+ * 試算表會自動建立「門市狀態」「訂單明細」「棄單計次」三個工作表。
+ * 訂單明細固定 10 欄：訂單編號、下單時間、訂購人、聯絡電話、取餐時間、餐點明細、總金額、備註、訂單狀態、LINE_ID。
  * 棄單計次以 LINE User ID 或手機號碼各自累計，任一達到 2 次即鎖定。
  */
 
 var STORE_SHEET = "門市狀態";
-var ORDER_SHEET = "訂單";
+var ORDER_SHEET = "訂單明細";
 var STRIKE_SHEET = "棄單計次";
 var BAN_LIMIT = 2;
-var ORDER_HEADERS = [
-  "id",
-  "createdAt",
-  "userId",
-  "name",
-  "phone",
-  "pickupDate",
-  "pickupLabel",
-  "itemSummary",
-  "itemCounts",
-  "total",
-  "pieceCount",
-  "status",
-  "orderText",
-  "pickupCode",
-];
+var ORDER_HEADERS = ["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "訂單狀態", "LINE_ID"];
+var COL_CODE = 0;
+var COL_TIME = 1;
+var COL_NAME = 2;
+var COL_PHONE = 3;
+var COL_PICKUP = 4;
+var COL_ITEMS = 5;
+var COL_TOTAL = 6;
+var COL_NOTE = 7;
+var COL_STATUS = 8;
+var COL_LINE = 9;
 
 function doGet() {
   return json_({ ok: true, service: "crunchill" });
@@ -61,6 +57,7 @@ function handle_(body) {
   if (action === "set_store_status") return setStoreStatus_(body);
   if (action === "set_sold_out") return setSoldOut_(body);
   if (action === "mark_noshow") return markNoshow_(body);
+  if (action === "mark_complete") return markComplete_(body);
   if (action === "unban_user") return unbanUser_(body);
   if (action === "get_admin_data") return adminData_();
   return { ok: false, error: "UNKNOWN_ACTION" };
@@ -94,23 +91,30 @@ function createOrder_(body) {
     return { ok: false, error: "ITEM_SOLD_OUT", conflictItems: conflicts };
   }
   var sheet = orders_();
-  var counts = Array.isArray(body.itemCounts) ? body.itemCounts : [];
-  sheet.appendRow([
-    Utilities.getUuid(),
-    new Date().toISOString(),
-    userId,
-    text_(body.name).slice(0, 40),
-    phone,
-    text_(body.pickupDate).slice(0, 20),
-    text_(body.pickupLabel).slice(0, 40),
-    text_(body.itemSummary).slice(0, 500),
-    JSON.stringify(counts).slice(0, 4000),
-    number_(body.total),
-    number_(body.pieceCount),
-    "正常",
-    text_(body.orderText).slice(0, 4000),
+  var amount = money_(body.total);
+  var pickupTime = text_(body.pickupTime).slice(0, 80);
+  if (!pickupTime) {
+    pickupTime = [text_(body.pickupDate), text_(body.pickupLabel)].filter(Boolean).join(" ").slice(0, 80);
+  }
+  var phoneText = phone;
+  var lineId = userId.slice(0, 80);
+  var rowNumber = sheet.getLastRow() + 1;
+  sheet.getRange(rowNumber, 1, 1, ORDER_HEADERS.length).setValues([[
     text_(body.pickupCode).slice(0, 20),
-  ]);
+    new Date().toISOString(),
+    text_(body.name).slice(0, 40),
+    phoneText,
+    pickupTime,
+    text_(body.itemSummary).slice(0, 500),
+    amount,
+    text_(body.note).slice(0, 200),
+    "待取餐",
+    lineId,
+  ]]);
+  sheet.getRange(rowNumber, COL_TIME + 1).setNumberFormat("@").setValue(new Date().toISOString());
+  sheet.getRange(rowNumber, COL_PHONE + 1).setNumberFormat("@").setValue(phoneText);
+  sheet.getRange(rowNumber, COL_TOTAL + 1).setNumberFormat("0").setValue(amount);
+  sheet.getRange(rowNumber, COL_LINE + 1).setNumberFormat("@").setValue(lineId);
   return { ok: true };
 }
 
@@ -132,18 +136,23 @@ function setSoldOut_(body) {
 }
 
 function markNoshow_(body) {
-  var orderId = text_(body.orderId);
-  var sheet = orders_();
-  var rows = sheet.getDataRange().getValues();
-  for (var index = 1; index < rows.length; index += 1) {
-    if (String(rows[index][0]) !== orderId) continue;
-    if (String(rows[index][11]) === "已棄單") return { ok: true };
-    sheet.getRange(index + 1, 12).setValue("已棄單");
-    bumpStrike_("userId", String(rows[index][2] || ""));
-    bumpStrike_("phone", digits_(rows[index][4]));
-    return { ok: true };
-  }
-  return { ok: false, error: "ORDER_NOT_FOUND" };
+  var found = findOrder_(text_(body.orderId), text_(body.createdAt));
+  if (!found) return { ok: false, error: "ORDER_NOT_FOUND" };
+  if (orderStatus_(found.values[COL_STATUS]) === "已棄單") return { ok: true };
+  found.sheet.getRange(found.rowNumber, COL_STATUS + 1).setValue("已棄單");
+  bumpStrike_("userId", text_(found.values[COL_LINE]));
+  bumpStrike_("phone", digits_(found.values[COL_PHONE]));
+  return { ok: true };
+}
+
+function markComplete_(body) {
+  var found = findOrder_(text_(body.orderId), text_(body.createdAt));
+  if (!found) return { ok: false, error: "ORDER_NOT_FOUND" };
+  var status = orderStatus_(found.values[COL_STATUS]);
+  if (status === "已棄單") return { ok: false, error: "ORDER_CLOSED" };
+  if (status === "已完成") return { ok: true };
+  found.sheet.getRange(found.rowNumber, COL_STATUS + 1).setValue("已完成");
+  return { ok: true };
 }
 
 function unbanUser_(body) {
@@ -157,32 +166,38 @@ function adminData_() {
   var rows = orders_().getDataRange().getValues();
   var orders = [];
   for (var index = 1; index < rows.length; index += 1) {
-    var counts = [];
-    try {
-      counts = JSON.parse(String(rows[index][8] || "[]"));
-    } catch (parseError) {
-      counts = [];
-    }
+    var code = text_(rows[index][COL_CODE]);
+    if (!code) continue;
+    var pickup = splitPickup_(rows[index][COL_PICKUP]);
+    var items = parseItems_(rows[index][COL_ITEMS]);
+    var pieces = 0;
+    items.forEach(function (item) {
+      pieces += item.count;
+    });
     orders.push({
-      id: String(rows[index][0] || ""),
-      createdAt: iso_(rows[index][1]),
-      userId: String(rows[index][2] || ""),
-      name: String(rows[index][3] || ""),
-      phone: String(rows[index][4] || ""),
-      pickupDate: String(rows[index][5] || ""),
-      pickupLabel: String(rows[index][6] || ""),
-      itemSummary: String(rows[index][7] || ""),
-      itemCounts: counts,
-      total: number_(rows[index][9]),
-      pieceCount: number_(rows[index][10]),
-      status: String(rows[index][11] || "正常"),
+      id: code,
+      createdAt: iso_(rows[index][COL_TIME]),
+      userId: text_(rows[index][COL_LINE]),
+      name: text_(rows[index][COL_NAME]),
+      phone: digits_(rows[index][COL_PHONE]) || text_(rows[index][COL_PHONE]),
+      pickupDate: pickup.pickupDate,
+      pickupLabel: pickup.pickupLabel,
+      itemSummary: text_(rows[index][COL_ITEMS]),
+      itemCounts: items,
+      total: money_(rows[index][COL_TOTAL]),
+      pieceCount: pieces,
+      status: orderStatus_(rows[index][COL_STATUS]),
+      note: text_(rows[index][COL_NOTE]),
     });
   }
-  if (orders.length > 500) orders = orders.slice(orders.length - 500);
+  orders.sort(function (left, right) {
+    return String(right.createdAt).localeCompare(String(left.createdAt));
+  });
+  if (orders.length > 500) orders = orders.slice(0, 500);
   return {
     ok: true,
     store: store,
-    orders: orders.reverse(),
+    orders: orders,
     strikes: readStrikes_(),
   };
 }
@@ -281,7 +296,9 @@ function storeSheet_() {
 }
 
 function orders_() {
-  return sheetWithHeaders_(ORDER_SHEET, ORDER_HEADERS);
+  var sheet = sheetWithHeaders_(ORDER_SHEET, ORDER_HEADERS);
+  ensureHeaders_(sheet, ORDER_HEADERS);
+  return sheet;
 }
 
 function strikes_() {
@@ -301,6 +318,76 @@ function sheetWithHeaders_(name, headers) {
   }
   if (sheet.getLastRow() === 0) sheet.appendRow(headers);
   return sheet;
+}
+
+function ensureHeaders_(sheet, headers) {
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+  } else {
+    var current = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+    var matches = headers.every(function (header, index) {
+      return String(current[index] || "") === header;
+    });
+    if (!matches) {
+      var looksLikeHeader = current.some(function (cell) {
+        var label = String(cell || "");
+        return headers.indexOf(label) !== -1 || label === "id" || label === "createdAt" || label === "pickupCode";
+      });
+      if (!looksLikeHeader) sheet.insertRowBefore(1);
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    }
+  }
+  var height = Math.max(sheet.getMaxRows(), 1);
+  sheet.getRange(1, COL_PHONE + 1, height, 1).setNumberFormat("@");
+  sheet.getRange(1, COL_TOTAL + 1, height, 1).setNumberFormat("0");
+  sheet.getRange(1, COL_LINE + 1, height, 1).setNumberFormat("@");
+}
+
+function findOrder_(orderId, createdAt) {
+  if (!orderId) return null;
+  var sheet = orders_();
+  var rows = sheet.getDataRange().getValues();
+  var found = null;
+  for (var index = 1; index < rows.length; index += 1) {
+    if (text_(rows[index][COL_CODE]) !== orderId) continue;
+    if (createdAt && iso_(rows[index][COL_TIME]) !== createdAt) continue;
+    found = { sheet: sheet, rowNumber: index + 1, values: rows[index] };
+  }
+  return found;
+}
+
+function splitPickup_(value) {
+  var text = text_(value);
+  var match = /^(\d{4}\/\d{2}\/\d{2})\s+([\s\S]+)$/.exec(text);
+  if (!match) return { pickupDate: "", pickupLabel: text };
+  return { pickupDate: match[1], pickupLabel: match[2] };
+}
+
+function parseItems_(value) {
+  return text_(value)
+    .split(/\n|、/)
+    .map(function (line) {
+      var item = text_(line);
+      var match = /^(.*) x(\d+)$/.exec(item);
+      if (!match) return { name: item, count: item ? 1 : 0 };
+      return { name: text_(match[1]), count: number_(match[2]) };
+    })
+    .filter(function (item) {
+      return item.name && item.count > 0;
+    });
+}
+
+function orderStatus_(value) {
+  var status = text_(value);
+  if (status === "已完成" || status === "已棄單" || status === "待取餐") return status;
+  if (!status || status === "正常") return "待取餐";
+  return status;
+}
+
+function money_(value) {
+  var amount = Number(value);
+  if (!isFinite(amount) || amount <= 0) return 0;
+  return Math.round(amount);
 }
 
 function stringList_(value) {

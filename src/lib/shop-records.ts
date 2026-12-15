@@ -77,7 +77,8 @@ function readOrder(value: unknown): StoredOrder {
     itemCounts: counts.length > 0 ? counts : fallback,
     total: asCount(record.total),
     pieceCount: asCount(record.pieceCount),
-    status: asString(record.status) || "正常",
+    status: normalizeStatus(asString(record.status)),
+    note: asString(record.note),
   };
 }
 
@@ -85,6 +86,12 @@ function readStrike(value: unknown): StrikeRecord {
   const record = asRecord(value);
   const kind = record.kind === "phone" ? "phone" : "userId";
   return { kind, value: asString(record.value), count: asCount(record.count) };
+}
+
+function normalizeStatus(status: string): string {
+  if (status === "已完成" || status === "已棄單" || status === "待取餐") return status;
+  if (status === "正常" || status.length === 0) return "待取餐";
+  return status;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

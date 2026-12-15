@@ -20,6 +20,7 @@ import {
   formatOrderText,
   hasCheckoutErrors,
   orderCount,
+  orderAmount,
   orderTotal,
   setLineQuantity,
   upsertLine,
@@ -276,7 +277,7 @@ export function OrderApp() {
           orderText,
           itemNames,
           itemCounts,
-          total,
+          total: orderAmount(total),
           pieceCount: count,
         }),
       });

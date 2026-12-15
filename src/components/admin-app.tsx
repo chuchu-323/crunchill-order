@@ -201,10 +201,10 @@ function Dashboard({ data, onReload }: { data: DashboardData; onReload: () => Pr
   return (
     <div className="space-y-4 pb-16">
       <StoreConsole store={data.store} onReload={onReload} />
+      <OrderList orders={data.orders} onReload={onReload} />
       <InventoryPanel soldOutItems={data.store.soldOutItems} onReload={onReload} />
       <ReportPanel report={data.report} />
-      <OrderList orders={data.orders} onReload={onReload} />
-      <Blacklist strikes={data.strikes} onReload={onReload} />
+      <Blacklist orders={data.orders} strikes={data.strikes} onReload={onReload} />
     </div>
   );
 }
@@ -437,19 +437,20 @@ function ReportPanel({ report }: { report: ShopReport }) {
 }
 
 function OrderList({ orders, onReload }: { orders: StoredOrder[]; onReload: () => Promise<void> }) {
-  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
 
-  async function mark(orderId: string) {
+  async function update(order: StoredOrder, action: "mark_complete" | "mark_noshow") {
     setError("");
+    setBusyId(order.id);
     const response = await fetch("/api/admin/action", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "mark_noshow", orderId }),
+      body: JSON.stringify({ action, orderId: order.id, createdAt: order.createdAt }),
     });
-    setPendingId(null);
+    setBusyId(null);
     if (!response.ok) {
-      setError("棄單沒有標記，請再試一次。");
+      setError(action === "mark_complete" ? "沒有標記成已取餐，請再試一次。" : "棄單沒有標記，請再試一次。");
       return;
     }
     await onReload();
@@ -457,54 +458,165 @@ function OrderList({ orders, onReload }: { orders: StoredOrder[]; onReload: () =
 
   return (
     <section className="rounded-3xl border border-stroke bg-white p-4">
-      <h2 className="text-base font-bold text-ink">最新訂單</h2>
+      <h2 className="text-base font-bold text-ink">訂單明細</h2>
+      <p className="mt-1 text-sm leading-6 text-muted">最新的訂單在最上面。棄單按一次即可，電話和 LINE 算同一位客人。</p>
       {orders.length === 0 ? <p className="mt-3 text-sm text-muted">還沒有訂單。</p> : null}
-      <ul className="mt-3 space-y-3">
+      <ul className="mt-3 space-y-3 md:hidden">
         {orders.map((order) => (
-          <li key={order.id} className="rounded-2xl border border-stroke px-3 py-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="font-bold text-ink">{order.name || "未填稱呼"} · {order.phone}</p>
-                <p className="mt-1 text-xs text-muted">{formatTaipei(order.createdAt)} · 取餐 {order.pickupDate} {order.pickupLabel}</p>
-                <p className="mt-1 text-sm leading-5 text-ink">{order.itemSummary}</p>
-                <p className="mt-1 text-sm font-bold tabular-nums text-caramel">NT$ {order.total.toLocaleString("zh-TW")} · {order.status}</p>
-              </div>
-              {order.status === "已棄單" ? null : pendingId === order.id ? (
-                <button type="button" onClick={() => void mark(order.id)} className="h-11 shrink-0 rounded-xl bg-[#9F2D12] px-3 text-xs font-bold text-white">
-                  確定標記棄單
-                </button>
-              ) : (
-                <button type="button" onClick={() => setPendingId(order.id)} className="h-11 shrink-0 rounded-xl border border-[#E7B4A8] px-3 text-xs font-bold text-[#9F2D12]">
-                  標記棄單
-                </button>
-              )}
-            </div>
+          <li key={`${order.id}-${order.createdAt}`} className="rounded-2xl border border-stroke px-3 py-3">
+            <OrderFacts order={order} />
+            <OrderActions order={order} busyId={busyId} onUpdate={update} />
           </li>
         ))}
       </ul>
+      {orders.length > 0 ? (
+        <div className="mt-3 hidden overflow-x-auto md:block">
+          <table className="w-full min-w-[920px] border-separate border-spacing-0 text-left text-sm">
+            <thead>
+              <tr className="text-xs text-muted">
+                {["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "狀態", "操作"].map((label) => (
+                  <th key={label} className="border-b border-stroke px-2 py-2 font-bold">
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {orders.map((order) => (
+                <tr key={`${order.id}-${order.createdAt}`} className="align-top">
+                  <td className="border-b border-stroke px-2 py-3 font-bold text-ink">{order.id}</td>
+                  <td className="border-b border-stroke px-2 py-3 text-ink">{formatTaipei(order.createdAt)}</td>
+                  <td className="border-b border-stroke px-2 py-3 text-ink">{order.name || "未填稱呼"}</td>
+                  <td className="border-b border-stroke px-2 py-3">
+                    <PhoneLink phone={order.phone} />
+                  </td>
+                  <td className="border-b border-stroke px-2 py-3 text-ink">
+                    {order.pickupDate} {order.pickupLabel}
+                  </td>
+                  <td className="border-b border-stroke px-2 py-3 whitespace-pre-line text-ink">{order.itemSummary || "—"}</td>
+                  <td className="border-b border-stroke px-2 py-3 font-bold tabular-nums text-caramel">NT$ {order.total.toLocaleString("zh-TW")}</td>
+                  <td className="border-b border-stroke px-2 py-3 text-ink">{order.note || "無"}</td>
+                  <td className="border-b border-stroke px-2 py-3">
+                    <StatusBadge status={order.status} />
+                  </td>
+                  <td className="border-b border-stroke px-2 py-3">
+                    <OrderActions order={order} busyId={busyId} onUpdate={update} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
     </section>
   );
 }
 
-function Blacklist({ strikes, onReload }: { strikes: StrikeRecord[]; onReload: () => Promise<void> }) {
-  const [pending, setPending] = useState<string | null>(null);
-  const [error, setError] = useState("");
+function OrderFacts({ order }: { order: StoredOrder }) {
+  return (
+    <div className="min-w-0">
+      <div className="flex items-start justify-between gap-3">
+        <p className="font-bold text-ink">{order.id}</p>
+        <StatusBadge status={order.status} />
+      </div>
+      <p className="mt-2 text-sm text-ink">
+        <span className="text-muted">下單 </span>
+        {formatTaipei(order.createdAt)}
+      </p>
+      <p className="mt-1 text-sm font-bold text-ink">{order.name || "未填稱呼"}</p>
+      <p className="mt-1 text-sm">
+        <PhoneLink phone={order.phone} />
+      </p>
+      <p className="mt-1 text-sm text-ink">
+        <span className="text-muted">取餐 </span>
+        {order.pickupDate} {order.pickupLabel}
+      </p>
+      <p className="mt-2 whitespace-pre-line text-sm leading-5 text-ink">{order.itemSummary || "—"}</p>
+      <p className="mt-2 text-sm font-bold tabular-nums text-caramel">NT$ {order.total.toLocaleString("zh-TW")}</p>
+      <p className="mt-1 text-sm text-ink">
+        <span className="text-muted">備註 </span>
+        {order.note || "無"}
+      </p>
+    </div>
+  );
+}
 
-  async function unban(strike: StrikeRecord) {
+function OrderActions({
+  order,
+  busyId,
+  onUpdate,
+}: {
+  order: StoredOrder;
+  busyId: string | null;
+  onUpdate: (order: StoredOrder, action: "mark_complete" | "mark_noshow") => Promise<void>;
+}) {
+  const busy = busyId === order.id;
+  if (order.status === "已棄單") return <p className="mt-3 text-xs font-bold text-[#9F2D12] md:mt-0">已計入棄單</p>;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2 md:mt-0">
+      {order.status === "已完成" || order.status === "已取餐" ? null : (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void onUpdate(order, "mark_complete")}
+          className="h-11 rounded-xl bg-[#3F7D4E] px-3 text-xs font-bold text-white disabled:opacity-60"
+        >
+          {busy ? "更新中…" : "標記已取餐"}
+        </button>
+      )}
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void onUpdate(order, "mark_noshow")}
+        className="h-11 rounded-xl border border-[#E7B4A8] px-3 text-xs font-bold text-[#9F2D12] disabled:opacity-60"
+      >
+        標記棄單
+      </button>
+    </div>
+  );
+}
+
+function PhoneLink({ phone }: { phone: string }) {
+  if (!phone) return <span className="text-muted">未填電話</span>;
+  return (
+    <a href={`tel:${phone}`} className="font-bold text-caramel underline">
+      {phone}
+    </a>
+  );
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const tone =
+    status === "已棄單" ? "bg-[#FDE8E4] text-[#9F2D12]" : status === "已完成" || status === "已取餐" ? "bg-[#E5F2E8] text-[#3F7D4E]" : "bg-sand text-caramel";
+  const label = status === "已完成" ? "已取餐" : status;
+  return <span className={`inline-flex rounded-full px-2 py-1 text-xs font-bold ${tone}`}>{label}</span>;
+}
+
+function Blacklist({
+  orders,
+  strikes,
+  onReload,
+}: {
+  orders: readonly StoredOrder[];
+  strikes: readonly StrikeRecord[];
+  onReload: () => Promise<void>;
+}) {
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const people = groupBans(orders, strikes);
+
+  async function unban(person: CustomerBan) {
     setError("");
+    setBusyKey(person.key);
     const response = await fetch("/api/admin/action", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "unban_user",
-        userId: strike.kind === "userId" ? strike.value : "",
-        phone: strike.kind === "phone" ? strike.value : "",
-      }),
+      body: JSON.stringify({ action: "unban_user", userId: person.userId, phone: person.phone }),
     });
-    setPending(null);
+    setBusyKey(null);
     if (!response.ok) {
-      setError("黑名單沒有解除，請再試一次。");
+      setError("沒有解除，請再試一次。");
       return;
     }
     await onReload();
@@ -513,35 +625,83 @@ function Blacklist({ strikes, onReload }: { strikes: StrikeRecord[]; onReload: (
   return (
     <section className="rounded-3xl border border-stroke bg-white p-4">
       <h2 className="text-base font-bold text-ink">黑名單與異常紀錄</h2>
-      <p className="mt-1 text-sm leading-6 text-muted">LINE ID 或聯絡電話任一累計 2 次棄單即鎖定。解除會把該識別碼的次數歸零。</p>
-      {strikes.length === 0 ? <p className="mt-3 text-sm text-muted">目前沒有棄單紀錄。</p> : null}
+      <p className="mt-1 text-sm leading-6 text-muted">同一位客人只列一筆。按一次解除，電話和 LINE 一起歸零。滿 2 次棄單就不能再訂。</p>
+      {people.length === 0 ? <p className="mt-3 text-sm text-muted">目前沒有棄單紀錄。</p> : null}
       <ul className="mt-3 space-y-3">
-        {strikes.map((strike) => {
-          const key = `${strike.kind}:${strike.value}`;
-          return (
-            <li key={key} className="flex items-center justify-between gap-3 rounded-2xl border border-stroke px-3 py-3">
-              <div>
-                <p className="text-sm font-bold text-ink">{strike.kind === "userId" ? "LINE ID" : "聯絡電話"} {strike.value}</p>
-                <p className="mt-1 text-xs font-semibold text-[#9F2D12]">
-                  棄單 {strike.count} 次{strike.count >= 2 ? " · 已鎖定" : ""}
-                </p>
-              </div>
-              {pending === key ? (
-                <button type="button" onClick={() => void unban(strike)} className="h-11 shrink-0 rounded-xl bg-[#3F7D4E] px-3 text-xs font-bold text-white">
-                  確定歸零
-                </button>
-              ) : (
-                <button type="button" onClick={() => setPending(key)} className="h-11 shrink-0 rounded-xl border border-stroke px-3 text-xs font-bold text-ink">
-                  解除黑名單（歸零）
-                </button>
-              )}
-            </li>
-          );
-        })}
+        {people.map((person) => (
+          <li key={person.key} className="flex items-center justify-between gap-3 rounded-2xl border border-stroke px-3 py-3">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold text-ink">{person.label}</p>
+              <p className="mt-1 text-xs font-semibold text-[#9F2D12]">
+                棄單 {person.count} 次{person.count >= 2 ? " · 已鎖定" : ""}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={busyKey === person.key}
+              onClick={() => void unban(person)}
+              className="h-11 shrink-0 rounded-xl border border-stroke px-3 text-xs font-bold text-ink disabled:opacity-60"
+            >
+              {busyKey === person.key ? "解除中…" : "解除"}
+            </button>
+          </li>
+        ))}
       </ul>
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
     </section>
   );
+}
+
+type CustomerBan = {
+  key: string;
+  label: string;
+  phone: string;
+  userId: string;
+  count: number;
+};
+
+function groupBans(orders: readonly StoredOrder[], strikes: readonly StrikeRecord[]): CustomerBan[] {
+  const active = strikes.filter((strike) => strike.count > 0 && strike.value.length > 0);
+  const index = new Map(active.map((strike, position) => [`${strike.kind}:${strike.value}`, position]));
+  const parent = active.map((_, position) => position);
+  const find = (position: number): number => {
+    let cursor = position;
+    while (parent[cursor] !== cursor) {
+      parent[cursor] = parent[parent[cursor] ?? cursor] ?? cursor;
+      cursor = parent[cursor] ?? cursor;
+    }
+    return cursor;
+  };
+  const unite = (left: number, right: number) => {
+    const leftRoot = find(left);
+    const rightRoot = find(right);
+    if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;
+  };
+
+  for (const order of orders) {
+    const phoneIndex = order.phone ? index.get(`phone:${order.phone}`) : undefined;
+    const userIndex = order.userId ? index.get(`userId:${order.userId}`) : undefined;
+    if (phoneIndex !== undefined && userIndex !== undefined) unite(phoneIndex, userIndex);
+  }
+
+  const buckets = new Map<number, StrikeRecord[]>();
+  active.forEach((strike, position) => {
+    const root = find(position);
+    const bucket = buckets.get(root) ?? [];
+    bucket.push(strike);
+    buckets.set(root, bucket);
+  });
+
+  const recent = [...orders].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  return [...buckets.values()].map((bucket) => {
+    const phone = bucket.find((strike) => strike.kind === "phone")?.value ?? "";
+    const userId = bucket.find((strike) => strike.kind === "userId")?.value ?? "";
+    const count = bucket.reduce((highest, strike) => Math.max(highest, strike.count), 0);
+    const order = recent.find((item) => (phone && item.phone === phone) || (userId && item.userId === userId));
+    const name = order?.name || "";
+    const label = name && phone ? `${name} · ${phone}` : name ? `${name} · LINE 客人` : phone || "LINE 客人";
+    return { key: `${phone}|${userId}`, label, phone, userId, count };
+  });
 }
 
 function LoginCard({ onSuccess }: { onSuccess: () => void }) {

@@ -105,6 +105,20 @@ export function orderTotal(items: readonly CartLine[]): number {
   return items.reduce((sum, item) => sum + lineUnitPrice(item, hasNonC) * item.quantity, 0);
 }
 
+/** 寫入試算表前把總金額收成純數字，避免文字進到金額欄變成 #NUM!。 */
+export function orderAmount(value: unknown): number {
+  const amount = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return Math.round(amount);
+}
+
+export function formatItemDetail(counts: readonly { name: string; count: number }[]): string {
+  return counts
+    .filter((item) => item.name.trim().length > 0 && item.count > 0)
+    .map((item) => `${item.name.trim()} x${item.count}`)
+    .join("\n");
+}
+
 export function simpleQuantity(
   items: readonly CartLine[],
   category: "cutlet" | "zone-b" | "zone-c" | "drink" | "sauce",

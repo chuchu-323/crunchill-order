@@ -1,4 +1,5 @@
 import { callGas, gasConfigured } from "@/lib/gas";
+import { formatItemDetail, orderAmount } from "@/lib/order";
 import { readOrderError } from "@/lib/shop-records";
 
 export async function POST(request: Request) {
@@ -18,6 +19,8 @@ export async function POST(request: Request) {
   const itemCounts = itemCountsFrom(body.itemCounts, itemNames);
   const phone = typeof body.phone === "string" ? body.phone.replace(/\D/g, "") : "";
   const name = clip(body.name, 40);
+  const pickupDate = clip(body.pickupDate, 20);
+  const pickupLabel = clip(body.pickupLabel, 40);
   if (!name || !/^09\d{8}$/.test(phone) || itemNames.length === 0) {
     return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
   }
@@ -29,15 +32,16 @@ export async function POST(request: Request) {
       name,
       phone,
       pickupDay: body.pickupDay === "tomorrow" ? "tomorrow" : "today",
-      pickupDate: clip(body.pickupDate, 20),
-      pickupLabel: clip(body.pickupLabel, 40),
+      pickupDate,
+      pickupLabel,
+      pickupTime: `${pickupDate} ${pickupLabel}`.trim().slice(0, 80),
       note: clip(body.note, 200),
       pickupCode: clip(body.pickupCode, 20),
       orderText: clip(body.orderText, 4000),
       itemNames,
       itemCounts,
-      itemSummary: itemNames.join("、"),
-      total: countOf(body.total),
+      itemSummary: formatItemDetail(itemCounts).slice(0, 500),
+      total: orderAmount(body.total),
       pieceCount: countOf(body.pieceCount),
     });
     const result = readOrderError(payload);

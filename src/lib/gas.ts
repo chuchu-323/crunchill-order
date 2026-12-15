@@ -16,7 +16,7 @@ export async function callGas(body: unknown): Promise<unknown> {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(normalizeGasBody(body)),
     cache: "no-store",
     redirect: "follow",
   });
@@ -26,4 +26,12 @@ export async function callGas(body: unknown): Promise<unknown> {
   } catch {
     throw new Error("GAS_BAD_RESPONSE");
   }
+}
+
+function normalizeGasBody(body: unknown): unknown {
+  if (typeof body !== "object" || body === null) return body;
+  const record = body as Record<string, unknown>;
+  if (record.action !== "create_order" || !("total" in record)) return body;
+  const amount = Number(record.total);
+  return { ...record, total: Number.isFinite(amount) && amount > 0 ? Math.round(amount) : 0 };
 }

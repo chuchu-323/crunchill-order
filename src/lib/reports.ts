@@ -11,6 +11,7 @@ export type StoredOrder = {
   total: number;
   pieceCount: number;
   status: string;
+  note: string;
 };
 
 export type StrikeRecord = {

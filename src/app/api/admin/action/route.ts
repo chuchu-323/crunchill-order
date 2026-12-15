@@ -3,7 +3,7 @@ import { hoursFromPayload, serializeHours } from "@/lib/business-hours";
 import { callGas, gasConfigured } from "@/lib/gas";
 import { writeBusinessHours } from "@/lib/hours-store";
 
-const ACTIONS = new Set(["set_store_status", "set_sold_out", "mark_noshow", "unban_user"]);
+const ACTIONS = new Set(["set_store_status", "set_sold_out", "mark_noshow", "mark_complete", "unban_user"]);
 
 export async function POST(request: Request) {
   if (!(await isAdminAuthenticated())) {
@@ -64,10 +64,11 @@ function sanitize(action: string, body: Record<string, unknown>): Record<string,
     const soldOutItems = [...new Set(names.filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean))].slice(0, 200);
     return { action, soldOutItems };
   }
-  if (action === "mark_noshow") {
+  if (action === "mark_noshow" || action === "mark_complete") {
     const orderId = typeof body.orderId === "string" ? body.orderId.trim().slice(0, 80) : "";
+    const createdAt = typeof body.createdAt === "string" ? body.createdAt.trim().slice(0, 40) : "";
     if (!orderId) return null;
-    return { action, orderId };
+    return { action, orderId, createdAt };
   }
   const userId = typeof body.userId === "string" ? body.userId.trim().slice(0, 80) : "";
   const phone = typeof body.phone === "string" ? body.phone.replace(/\D/g, "").slice(0, 20) : "";
