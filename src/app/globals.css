@@ -16,8 +16,8 @@
   --color-stroke: #f0d3c0;
   --color-muted: #8a6452;
   --color-sand: #fff4ec;
-  --font-sans: "PingFang TC", "Hiragino Sans CNS", "Noto Sans TC", "Microsoft JhengHei",
-    var(--font-geist-sans), sans-serif;
+  --font-sans: var(--font-noto), "PingFang TC", "Hiragino Sans CNS", "Noto Sans TC", "Microsoft JhengHei",
+    sans-serif;
 }
 
 html {
@@ -28,6 +28,7 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans), sans-serif;
+  font-weight: 700;
 }
 
 button:not(:disabled),
@@ -66,7 +67,8 @@ h1,
 h2,
 h3,
 button {
-  letter-spacing: 0.01em;
+  font-weight: 900;
+  letter-spacing: 0.04em;
 }
 
 @keyframes freshness-marquee {

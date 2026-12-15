@@ -8,14 +8,14 @@ export type HeaderProfile =
   | { status: "guest" }
   | { status: "line"; displayName: string; pictureUrl: string | null };
 
-const FLOAT_THRESHOLD = 56;
+const FLOAT_THRESHOLD = 220;
 
 export function SiteHeader({ profile }: { profile: HeaderProfile }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [showDot, setShowDot] = useState(false);
 
   useEffect(() => {
     function update() {
-      setCollapsed(window.scrollY > FLOAT_THRESHOLD);
+      setShowDot(window.scrollY > FLOAT_THRESHOLD);
     }
     update();
     window.addEventListener("scroll", update, { passive: true });
@@ -28,17 +28,16 @@ export function SiteHeader({ profile }: { profile: HeaderProfile }) {
 
   return (
     <>
-      <div className="bg-caramel px-3 pt-[env(safe-area-inset-top)]">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src="/brand/logo-banner.png"
-          alt="CRUNCHiLL 美式沾醬炸雞專賣店"
-          className="mx-auto block h-16 w-auto"
-        />
-      </div>
-
-      <header className="sticky top-0 z-40 border-b-[3px] border-white bg-caramel shadow-[0_8px_18px_rgba(44,33,28,0.16)]">
-        <div className="flex items-center justify-between gap-2 px-3 py-2">
+      <header className="bg-caramel">
+        <div className="px-2 pt-[env(safe-area-inset-top)]">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/brand/logo-banner.png"
+            alt="CRUNCHiLL 美式沾醬炸雞專賣店"
+            className="mx-auto block h-auto w-full"
+          />
+        </div>
+        <div className="flex items-center justify-between gap-2 px-3 pb-3">
           <p className="min-w-0 text-sm font-black tracking-wide text-white">現炸現做・約 10–15 分鐘</p>
           <div className="flex shrink-0 items-center gap-2">
             <a
@@ -55,17 +54,15 @@ export function SiteHeader({ profile }: { profile: HeaderProfile }) {
       <button
         type="button"
         onClick={scrollToTop}
-        aria-label="回到頂部"
-        aria-hidden={!collapsed}
-        tabIndex={collapsed ? 0 : -1}
-        className={`fixed bottom-[calc(env(safe-area-inset-bottom)+7.5rem)] left-4 z-[45] grid h-14 w-14 place-items-center rounded-full bg-white shadow-[0_10px_28px_rgba(44,33,28,0.28)] ring-2 ring-white/90 transition-all duration-300 active:scale-95 ${
-          collapsed
-            ? "pointer-events-auto translate-y-0 opacity-100"
-            : "pointer-events-none translate-y-3 opacity-0"
+        aria-label="回到頂端"
+        aria-hidden={!showDot}
+        tabIndex={showDot ? 0 : -1}
+        className={`fixed top-[max(0.55rem,env(safe-area-inset-top))] right-3 z-[45] grid h-11 w-11 place-items-center rounded-full bg-white shadow-[0_8px_22px_rgba(44,33,28,0.28)] ring-2 ring-white transition-all duration-300 active:scale-95 ${
+          showDot ? "pointer-events-auto scale-100 opacity-100" : "pointer-events-none scale-75 opacity-0"
         }`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/brand/logo-square.jpg" alt="" className="h-12 w-12 rounded-full object-cover" />
+        <img src="/brand/logo-square.jpg" alt="" className="h-9 w-9 rounded-full object-cover" />
       </button>
     </>
   );

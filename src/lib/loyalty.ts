@@ -19,10 +19,7 @@ export function loyaltyPreview(totalNtd: number): LoyaltyPreview {
 export function loyaltyHint(totalNtd: number): string | null {
   if (totalNtd <= 0) return null;
   const { points, nearMiss } = loyaltyPreview(totalNtd);
-  if (points <= 0 && nearMiss === null) return null;
-  if (points > 0 && nearMiss !== null) {
-    return `本單可累積 ${points} 點・差 ${nearMiss} 元又滿一點`;
-  }
-  if (points > 0) return `本單可累積 ${points} 點`;
-  return `差 ${nearMiss} 元又滿一點`;
+  if (nearMiss !== null && points <= 0) return `差 ${nearMiss} 元又滿一點`;
+  if (nearMiss !== null) return `本單可累積 ${points} 點・差 ${nearMiss} 元又滿一點`;
+  return `本單可累積 ${points} 點`;
 }

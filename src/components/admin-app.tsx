@@ -2,6 +2,15 @@
 
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { INVENTORY_GROUPS } from "@/data/menu";
+import {
+  closeTimeChoices,
+  hoursFromResponse,
+  serializeHours,
+  WEEKDAY_LABEL,
+  WEEKDAY_ORDER,
+  type HoursPayload,
+  type Weekday,
+} from "@/lib/business-hours";
 import type { ShopReport, StoredOrder, StrikeRecord } from "@/lib/reports";
 import type { StoreStatus } from "@/lib/shop-records";
 
@@ -83,8 +92,108 @@ export function AdminApp() {
         </button>
       </div>
       {loadError ? <p className="mb-4 rounded-2xl bg-[#FFF4EC] px-4 py-3 text-sm font-medium text-[#9F2D12]">{loadError}</p> : null}
+      <HoursPanel />
       {data ? <Dashboard data={data} onReload={load} /> : null}
     </Shell>
+  );
+}
+
+function HoursPanel() {
+  const [hours, setHours] = useState<HoursPayload | null>(null);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const choices = useMemo(() => closeTimeChoices(), []);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/hours", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((payload: unknown) => {
+        if (!active) return;
+        const next = hoursFromResponse(payload);
+        setHours(next ? serializeHours(next) : null);
+      })
+      .catch(() => {
+        if (active) setError("營業時間讀取失敗");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function updateDay(key: Weekday, patch: Partial<HoursPayload[Weekday]>) {
+    setHours((current) => (current ? { ...current, [key]: { ...current[key], ...patch } } : current));
+    setMessage("");
+  }
+
+  async function save() {
+    if (!hours) return;
+    setSaving(true);
+    setError("");
+    setMessage("");
+    const response = await fetch("/api/admin/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "set_business_hours", hours }),
+    });
+    setSaving(false);
+    if (!response.ok) {
+      setError(response.status === 401 ? "請重新登入後再儲存。" : "營業時間沒有存進去，請再試一次。");
+      return;
+    }
+    setMessage("已更新，客人重新打開訂單就會看到新的取餐時段。");
+  }
+
+  return (
+    <section className="mb-4 rounded-3xl border border-[#E7C3B0] bg-white p-4">
+      <h2 className="text-base font-bold text-ink">每天最晚取餐</h2>
+      <p className="mt-1 text-sm leading-6 text-muted">最早可取餐 14:15。公休當天沒有時段。預設週一公休，其餘開到 21:45。</p>
+      {hours ? (
+        <div className="mt-3 space-y-2">
+          {WEEKDAY_ORDER.map((key) => {
+            const day = hours[key];
+            return (
+              <div key={key} className="flex items-center gap-2">
+                <span className="w-10 shrink-0 text-sm font-bold text-ink">{WEEKDAY_LABEL[key]}</span>
+                <button
+                  type="button"
+                  onClick={() => updateDay(key, { closed: !day.closed })}
+                  className={`h-10 shrink-0 rounded-xl px-3 text-sm font-bold ${day.closed ? "bg-ink text-white" : "border border-stroke bg-white text-ink"}`}
+                >
+                  {day.closed ? "公休" : "營業"}
+                </button>
+                <select
+                  aria-label={`${WEEKDAY_LABEL[key]}最晚取餐`}
+                  value={day.close}
+                  disabled={day.closed}
+                  onChange={(event) => updateDay(key, { close: event.target.value })}
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-stroke bg-white px-3 text-sm font-bold text-ink disabled:bg-[#FFF4EC] disabled:text-muted"
+                >
+                  {choices.map((choice) => (
+                    <option key={choice.value} value={choice.value}>
+                      最晚 {choice.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={saving}
+            className="mt-2 flex h-12 w-full items-center justify-center rounded-2xl bg-caramel text-base font-black tracking-wide text-white disabled:bg-[#F0C2A4]"
+          >
+            {saving ? "儲存中…" : "儲存營業時間"}
+          </button>
+        </div>
+      ) : (
+        <p className="mt-3 text-sm text-muted">正在讀取營業時間…</p>
+      )}
+      {message ? <p className="mt-3 text-sm font-bold text-caramel">{message}</p> : null}
+      {error ? <p className="mt-3 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+    </section>
   );
 }
 

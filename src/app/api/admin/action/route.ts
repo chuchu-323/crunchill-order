@@ -1,14 +1,13 @@
 import { isAdminAuthenticated } from "@/lib/admin-auth";
+import { hoursFromPayload, serializeHours } from "@/lib/business-hours";
 import { callGas, gasConfigured } from "@/lib/gas";
+import { writeBusinessHours } from "@/lib/hours-store";
 
 const ACTIONS = new Set(["set_store_status", "set_sold_out", "mark_noshow", "unban_user"]);
 
 export async function POST(request: Request) {
   if (!(await isAdminAuthenticated())) {
     return Response.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
-  }
-  if (!gasConfigured()) {
-    return Response.json({ ok: false, error: "GAS_NOT_CONFIGURED" }, { status: 503 });
   }
 
   let body: Record<string, unknown>;
@@ -20,6 +19,20 @@ export async function POST(request: Request) {
   }
 
   const action = typeof body.action === "string" ? body.action : "";
+  if (action === "set_business_hours") {
+    const hours = hoursFromPayload(body.hours);
+    if (!hours) return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
+    try {
+      await writeBusinessHours(hours);
+    } catch {
+      return Response.json({ ok: false, error: "SAVE_FAILED" }, { status: 500 });
+    }
+    return Response.json({ ok: true, hours: serializeHours(hours) });
+  }
+
+  if (!gasConfigured()) {
+    return Response.json({ ok: false, error: "GAS_NOT_CONFIGURED" }, { status: 503 });
+  }
   if (!ACTIONS.has(action)) {
     return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
   }

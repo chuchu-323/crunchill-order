@@ -171,7 +171,6 @@ const SAUCE_HEAT = {
 } as const;
 
 const CHEF_PICK_IDS = ["salted-caramel", "tenders", "zucchini"] as const;
-const SPECIAL_IDS = ["eggplant"] as const;
 
 export type HeatLevel = (typeof SAUCE_HEAT)[keyof typeof SAUCE_HEAT];
 
@@ -186,19 +185,14 @@ export function isChefPick(id: string): boolean {
   return (CHEF_PICK_IDS as readonly string[]).includes(id);
 }
 
-export function isSpecialItem(id: string): boolean {
-  return (SPECIAL_IDS as readonly string[]).includes(id);
-}
-
-/** 下拉選單無法放圖示時，用文字帶出同樣的帶辣感、推薦與 special。 */
+/** 下拉選單無法放圖示時，用辣椒數量帶出辣感，並標出主廚推薦。 */
 export function markedName(id: string, name: string): string {
   const notes: string[] = [];
   const heat = sauceHeat(id);
-  if (heat === 2) notes.push("較有存在感");
-  else if (heat === 1) notes.push("帶點辣感");
-  else if (heat === 0.5) notes.push("溫和微辣");
+  if (heat === 2) notes.push("🌶🌶");
+  else if (heat === 1) notes.push("🌶");
+  else if (heat === 0.5) notes.push("🌶");
   if (isChefPick(id)) notes.push("主廚推薦");
-  if (isSpecialItem(id)) notes.push("special");
   return notes.length > 0 ? `${name}（${notes.join("・")}）` : name;
 }
 

@@ -1,11 +1,13 @@
 import type { Metadata, Viewport } from "next";
-import { Geist } from "next/font/google";
+import { Noto_Sans_TC } from "next/font/google";
 import { TapFeedback } from "@/components/tap-feedback";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
+const notoSans = Noto_Sans_TC({
+  weight: ["500", "700", "900"],
+  display: "swap",
+  variable: "--font-noto",
+  preload: false,
 });
 
 export const metadata: Metadata = {
@@ -23,7 +25,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="zh-Hant" className={`${geistSans.variable} h-full antialiased`}>
+    <html lang="zh-Hant" className={`${notoSans.variable} h-full antialiased`}>
       <body className="min-h-full bg-paper font-sans text-ink">
         <TapFeedback />
         {children}

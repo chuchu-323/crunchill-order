@@ -8,11 +8,6 @@ import {
   type SauceChoice,
 } from "@/data/menu";
 
-const LEAD_MINUTES = 15;
-const SLOT_MINUTES = 15;
-/** 隔日預訂最早 14:30。當日仍從現在起 15 分鐘後開始。 */
-const NEXT_DAY_FIRST_SLOT = 14 * 60 + 30;
-const LAST_SLOT_MINUTES = 23 * 60 + 45;
 const MAX_QUANTITY = 99;
 
 export const ASAP_SLOT = {
@@ -83,39 +78,6 @@ export type OrderSlip = {
   note: string;
   items: readonly CartLine[];
 };
-
-export function buildPickupSlots(now: Date, day: PickupDay): PickupSlot[] {
-  if (day === "tomorrow") {
-    return clockSlots(NEXT_DAY_FIRST_SLOT);
-  }
-
-  const slots: PickupSlot[] = [ASAP_SLOT];
-  const earliest = new Date(now.getTime() + LEAD_MINUTES * 60 * 1000);
-  const sameDay =
-    earliest.getFullYear() === now.getFullYear() &&
-    earliest.getMonth() === now.getMonth() &&
-    earliest.getDate() === now.getDate();
-  if (!sameDay) return slots;
-
-  const earliestMinutes = earliest.getHours() * 60 + earliest.getMinutes();
-  let cursor = Math.ceil(earliestMinutes / SLOT_MINUTES) * SLOT_MINUTES;
-  const hasPartialMinute = earliest.getSeconds() > 0 || earliest.getMilliseconds() > 0;
-  if (hasPartialMinute && cursor === earliestMinutes) cursor += SLOT_MINUTES;
-  return [...slots, ...clockSlots(cursor)];
-}
-
-export function shiftDate(now: Date, day: PickupDay): Date {
-  const copy = new Date(now.getTime());
-  if (day === "tomorrow") copy.setDate(copy.getDate() + 1);
-  return copy;
-}
-
-export function formatPickupDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}/${month}/${day}`;
-}
 
 export function cartHasNonC(lines: readonly CartLine[]): boolean {
   return lines.some((line) => line.kind !== "simple" || line.category !== "zone-c");
@@ -374,16 +336,6 @@ function addonLabel(listPrice: number, addonPrice: number): string {
   return `已享加購價 -$${listPrice - addonPrice}`;
 }
 
-function clockSlots(startMinutes: number): PickupSlot[] {
-  const slots: PickupSlot[] = [];
-  for (let minutes = startMinutes; minutes <= LAST_SLOT_MINUTES; minutes += SLOT_MINUTES) {
-    if (minutes >= 24 * 60) break;
-    const label = formatClock(minutes);
-    slots.push({ value: label, label });
-  }
-  return slots;
-}
-
 function withQuantity(line: CartLine, quantity: number): CartLine {
   if (line.kind === "simple") return { ...line, quantity };
   if (line.kind === "zone-a") return { ...line, quantity };
@@ -392,12 +344,6 @@ function withQuantity(line: CartLine, quantity: number): CartLine {
 
 function clampQuantity(quantity: number): number {
   return Math.max(1, Math.min(MAX_QUANTITY, Math.floor(quantity)));
-}
-
-function formatClock(minutes: number): string {
-  const hours = Math.floor(minutes / 60);
-  const mins = minutes % 60;
-  return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
 }
 
 function oneLine(value: string): string {

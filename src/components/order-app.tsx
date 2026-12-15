@@ -6,19 +6,22 @@ import { type CatalogSimple, type ComboDef, type ZoneAItem } from "@/data/menu";
 import { collectItemCounts, collectItemNames, soldOutSet } from "@/lib/availability";
 import { closeLiffWindow, deliverOrder, startLiff } from "@/lib/liff";
 import {
-  ASAP_SLOT,
+  DEFAULT_HOURS,
+  hoursFromResponse,
+  pickupPlan,
+  taipeiDateLabel,
+  type BusinessHours,
+} from "@/lib/business-hours";
+import {
   addSimpleItem,
-  buildPickupSlots,
   createComboLine,
   createPickupCode,
   createZoneALine,
   formatOrderText,
-  formatPickupDate,
   hasCheckoutErrors,
   orderCount,
   orderTotal,
   setLineQuantity,
-  shiftDate,
   upsertLine,
   validateCheckout,
   type CartLine,
@@ -61,8 +64,10 @@ export function OrderApp() {
   const [phone, setPhone] = useState("");
   const [note, setNote] = useState("");
   const [pickupDay, setPickupDay] = useState<PickupDay>("today");
-  const [pickup, setPickup] = useState<string>(ASAP_SLOT.value);
-  const [slots, setSlots] = useState<PickupSlot[]>([ASAP_SLOT]);
+  const [hours, setHours] = useState<BusinessHours>(DEFAULT_HOURS);
+  const [pickup, setPickup] = useState("");
+  const [slots, setSlots] = useState<PickupSlot[]>([]);
+  const [slotNotice, setSlotNotice] = useState("");
   const [todayLabel, setTodayLabel] = useState("");
   const [tomorrowLabel, setTomorrowLabel] = useState("");
   const [errors, setErrors] = useState<CheckoutErrors>({});
@@ -77,6 +82,7 @@ export function OrderApp() {
   const [soldOutNames, setSoldOutNames] = useState<string[]>([]);
   const [soldOutAlert, setSoldOutAlert] = useState<string[] | null>(null);
   const nameEdited = useRef(false);
+  const pickupDayRef = useRef<PickupDay>("today");
   const toastId = useRef(0);
   const soldOut = useMemo(() => soldOutSet(soldOutNames), [soldOutNames]);
 
@@ -143,7 +149,20 @@ export function OrderApp() {
   }, []);
 
   useEffect(() => {
-    applySchedule("today", new Date(), false);
+    applySchedule("today", new Date(), false, DEFAULT_HOURS);
+    let active = true;
+    void fetch("/api/hours", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((payload: unknown) => {
+        if (!active) return;
+        const next = hoursFromResponse(payload) ?? DEFAULT_HOURS;
+        setHours(next);
+        applySchedule(pickupDayRef.current, new Date(), true, next);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -166,20 +185,22 @@ export function OrderApp() {
     });
   }
 
-  function applySchedule(day: PickupDay, now: Date, keepSelection: boolean) {
-    const nextSlots = buildPickupSlots(now, day);
+  function applySchedule(day: PickupDay, now: Date, keepSelection: boolean, schedule: BusinessHours) {
+    const plan = pickupPlan(now, day, schedule);
+    pickupDayRef.current = day;
     setPickupDay(day);
-    setSlots(nextSlots);
-    setTodayLabel(formatPickupDate(shiftDate(now, "today")));
-    setTomorrowLabel(formatPickupDate(shiftDate(now, "tomorrow")));
+    setSlots(plan.slots);
+    setSlotNotice(plan.notice);
+    setTodayLabel(taipeiDateLabel(now, "today"));
+    setTomorrowLabel(taipeiDateLabel(now, "tomorrow"));
     setPickup((current) => {
-      if (keepSelection && nextSlots.some((slot) => slot.value === current)) return current;
-      return nextSlots[0]?.value ?? ASAP_SLOT.value;
+      if (keepSelection && plan.slots.some((slot) => slot.value === current)) return current;
+      return plan.slots[0]?.value ?? "";
     });
   }
 
   function openCart() {
-    applySchedule(pickupDay, new Date(), true);
+    void refreshSchedule(pickupDay, true);
     setErrors({});
     setZoneAItem(null);
     setComboItem(null);
@@ -187,8 +208,23 @@ export function OrderApp() {
   }
 
   function changePickupDay(day: PickupDay) {
-    applySchedule(day, new Date(), false);
+    void refreshSchedule(day, false);
     clearFailure("pickup");
+  }
+
+  async function refreshSchedule(day: PickupDay, keepSelection: boolean) {
+    let schedule = hours;
+    try {
+      const response = await fetch("/api/hours", { cache: "no-store" });
+      const next = hoursFromResponse(await response.json());
+      if (next) {
+        schedule = next;
+        setHours(next);
+      }
+    } catch {
+      schedule = hours;
+    }
+    applySchedule(day, new Date(), keepSelection, schedule);
   }
 
   function showToast(text: string) {
@@ -202,9 +238,10 @@ export function OrderApp() {
     if (hasCheckoutErrors(nextErrors)) return;
 
     const now = new Date();
-    const slot = slots.find((item) => item.value === pickup) ?? slots[0] ?? ASAP_SLOT;
+    const slot = slots.find((item) => item.value === pickup) ?? slots[0];
+    if (!slot) return;
     const pickupCode = createPickupCode();
-    const pickupDate = formatPickupDate(shiftDate(now, pickupDay));
+    const pickupDate = taipeiDateLabel(now, pickupDay);
     const orderText = formatOrderText({
       pickupCode,
       userId,
@@ -428,6 +465,7 @@ export function OrderApp() {
         tomorrowLabel={tomorrowLabel}
         pickup={pickup}
         slots={slots}
+        slotNotice={slotNotice}
         errors={errors}
         submitError={submitError}
         failedText={failedText}

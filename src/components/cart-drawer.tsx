@@ -32,6 +32,7 @@ type CartDrawerProps = {
   tomorrowLabel: string;
   pickup: string;
   slots: readonly PickupSlot[];
+  slotNotice: string;
   errors: CheckoutErrors;
   submitError: string | null;
   failedText: string | null;
@@ -74,6 +75,7 @@ function CartDrawerPanel({
   tomorrowLabel,
   pickup,
   slots,
+  slotNotice,
   errors,
   submitError,
   failedText,
@@ -247,30 +249,36 @@ function CartDrawerPanel({
                 </div>
               </fieldset>
 
-              <label className="block" htmlFor={pickupId}>
-                <span className="text-sm font-bold text-ink">預計取餐時段</span>
-                <span className="relative block">
-                  <select
-                    id={pickupId}
-                    name="pickup"
-                    value={pickup}
-                    onChange={(event) => onPickupChange(event.target.value)}
-                    aria-invalid={errors.pickup !== undefined}
-                    className={`${inputClass(errors.pickup !== undefined)} appearance-none pr-10`}
-                  >
-                    {slots.map((slot) => (
-                      <option key={slot.value} value={slot.value}>
-                        {slot.label}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown
-                    className="pointer-events-none absolute top-1/2 right-3 h-5 w-5 -translate-y-1/2 text-muted"
-                    aria-hidden="true"
-                  />
-                </span>
-                {errors.pickup ? <FieldError>{errors.pickup}</FieldError> : null}
-              </label>
+              {slots.length === 0 ? (
+                <p className="rounded-xl bg-sand px-3 py-3 text-sm font-bold leading-6 text-ink">
+                  {slotNotice || "這個日期沒有可取餐時段"}
+                </p>
+              ) : (
+                <label className="block" htmlFor={pickupId}>
+                  <span className="text-sm font-bold text-ink">預計取餐時段</span>
+                  <span className="relative block">
+                    <select
+                      id={pickupId}
+                      name="pickup"
+                      value={pickup}
+                      onChange={(event) => onPickupChange(event.target.value)}
+                      aria-invalid={errors.pickup !== undefined}
+                      className={`${inputClass(errors.pickup !== undefined)} appearance-none pr-10`}
+                    >
+                      {slots.map((slot) => (
+                        <option key={slot.value} value={slot.value}>
+                          {slot.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute top-1/2 right-3 h-5 w-5 -translate-y-1/2 text-muted"
+                      aria-hidden="true"
+                    />
+                  </span>
+                  {errors.pickup ? <FieldError>{errors.pickup}</FieldError> : null}
+                </label>
+              )}
 
               <label className="block" htmlFor={noteId}>
                 <span className="text-sm font-bold text-ink">備註（選填）</span>
@@ -281,7 +289,7 @@ function CartDrawerPanel({
                   maxLength={200}
                   value={note}
                   onChange={(event) => onNoteChange(event.target.value)}
-                  placeholder="例如：醬料分開裝"
+                  placeholder="例如：不要洋蔥、兩人份分開裝"
                   className="mt-2 w-full resize-none rounded-xl border border-stroke bg-white px-3 py-3 text-base leading-6 text-ink outline-none focus:border-caramel"
                 />
               </label>
@@ -312,7 +320,7 @@ function CartDrawerPanel({
             ) : null}
             <button
               type="submit"
-              disabled={submitting || lines.length === 0}
+              disabled={submitting || lines.length === 0 || slots.length === 0}
               className="flex h-14 w-full items-center justify-center rounded-2xl bg-caramel px-3 text-base font-black tracking-wide text-white active:scale-[0.98] disabled:bg-[#F0C2A4] disabled:active:scale-100"
             >
               {submitting ? "送出中…" : "確認送出預訂（到店現場付款）"}
