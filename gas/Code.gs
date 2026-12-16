@@ -138,7 +138,9 @@ function setSoldOut_(body) {
 function markNoshow_(body) {
   var found = findOrder_(text_(body.orderId), text_(body.createdAt));
   if (!found) return { ok: false, error: "ORDER_NOT_FOUND" };
-  if (orderStatus_(found.values[COL_STATUS]) === "已棄單") return { ok: true };
+  var status = orderStatus_(found.values[COL_STATUS]);
+  if (status === "已棄單") return { ok: true };
+  if (status === "已完成" || status === "已取餐") return { ok: false, error: "ORDER_CLOSED" };
   found.sheet.getRange(found.rowNumber, COL_STATUS + 1).setValue("已棄單");
   bumpStrike_("userId", text_(found.values[COL_LINE]));
   bumpStrike_("phone", digits_(found.values[COL_PHONE]));
@@ -248,9 +250,14 @@ function writeStoreValue_(key, value) {
 
 function bumpStrike_(kind, value) {
   if (!value) return;
-  var found = findStrike_(kind, value);
+  var stored = kind === "phone" ? textPhone_(value) : text_(value);
+  if (!stored) return;
+  var found = findStrike_(kind, stored);
   if (!found) {
-    strikes_().appendRow([kind, value, 1]);
+    var sheet = strikes_();
+    var row = sheet.getLastRow() + 1;
+    sheet.getRange(row, 1, 1, 3).setValues([[kind, stored, 1]]);
+    sheet.getRange(row, 2).setNumberFormat("@").setValue(stored);
     return;
   }
   strikes_().getRange(found.row, 3).setValue(found.count + 1);
@@ -270,11 +277,13 @@ function strikeCount_(kind, value) {
 
 function findStrike_(kind, value) {
   if (!value) return null;
+  var needle = kind === "phone" ? phoneKey_(value) : text_(value);
+  if (!needle) return null;
   var rows = strikes_().getDataRange().getValues();
   for (var index = 1; index < rows.length; index += 1) {
-    if (String(rows[index][0]) === kind && String(rows[index][1]) === value) {
-      return { row: index + 1, count: number_(rows[index][2]) };
-    }
+    if (String(rows[index][0]) !== kind) continue;
+    var current = kind === "phone" ? phoneKey_(rows[index][1]) : text_(rows[index][1]);
+    if (current === needle) return { row: index + 1, count: number_(rows[index][2]) };
   }
   return null;
 }
@@ -409,6 +418,18 @@ function text_(value) {
 
 function digits_(value) {
   return text_(value).replace(/\D/g, "");
+}
+
+function phoneKey_(value) {
+  var digits = digits_(value);
+  if (digits.indexOf("886") === 0) digits = digits.substring(3);
+  return digits.replace(/^0+/, "");
+}
+
+function textPhone_(value) {
+  var key = phoneKey_(value);
+  if (key.length === 9) return "0" + key;
+  return digits_(value);
 }
 
 function number_(value) {

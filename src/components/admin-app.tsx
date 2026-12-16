@@ -553,6 +553,9 @@ function OrderActions({
 }) {
   const busy = busyId === order.id;
   if (order.status === "已棄單") return <p className="mt-3 text-xs font-bold text-[#9F2D12] md:mt-0">已計入棄單</p>;
+  if (order.status === "已完成" || order.status === "已取餐") {
+    return <p className="mt-3 text-xs font-bold text-[#3F7D4E] md:mt-0">已取餐</p>;
+  }
   return (
     <div className="mt-3 flex flex-wrap gap-2 md:mt-0">
       {order.status === "已完成" || order.status === "已取餐" ? null : (
@@ -662,7 +665,6 @@ type CustomerBan = {
 
 function groupBans(orders: readonly StoredOrder[], strikes: readonly StrikeRecord[]): CustomerBan[] {
   const active = strikes.filter((strike) => strike.count > 0 && strike.value.length > 0);
-  const index = new Map(active.map((strike, position) => [`${strike.kind}:${strike.value}`, position]));
   const parent = active.map((_, position) => position);
   const find = (position: number): number => {
     let cursor = position;
@@ -678,10 +680,29 @@ function groupBans(orders: readonly StoredOrder[], strikes: readonly StrikeRecor
     if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;
   };
 
+  const phoneSlots = new Map<string, number[]>();
+  const lineSlots = new Map<string, number[]>();
+  active.forEach((strike, position) => {
+    if (strike.kind === "phone") {
+      const key = phoneKey(strike.value);
+      if (!key) return;
+      phoneSlots.set(key, [...(phoneSlots.get(key) ?? []), position]);
+      return;
+    }
+    const key = strike.value.trim();
+    if (!key) return;
+    lineSlots.set(key, [...(lineSlots.get(key) ?? []), position]);
+  });
+
   for (const order of orders) {
-    const phoneIndex = order.phone ? index.get(`phone:${order.phone}`) : undefined;
-    const userIndex = order.userId ? index.get(`userId:${order.userId}`) : undefined;
-    if (phoneIndex !== undefined && userIndex !== undefined) unite(phoneIndex, userIndex);
+    const phones = phoneSlots.get(phoneKey(order.phone)) ?? [];
+    const lines = lineSlots.get(order.userId.trim()) ?? [];
+    const slots = [...phones, ...lines];
+    for (let index = 1; index < slots.length; index += 1) {
+      const first = slots[0];
+      const next = slots[index];
+      if (first !== undefined && next !== undefined) unite(first, next);
+    }
   }
 
   const buckets = new Map<number, StrikeRecord[]>();
@@ -694,14 +715,30 @@ function groupBans(orders: readonly StoredOrder[], strikes: readonly StrikeRecor
 
   const recent = [...orders].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   return [...buckets.values()].map((bucket) => {
-    const phone = bucket.find((strike) => strike.kind === "phone")?.value ?? "";
-    const userId = bucket.find((strike) => strike.kind === "userId")?.value ?? "";
+    const phoneStrike = bucket.find((strike) => strike.kind === "phone")?.value ?? "";
+    const userId = bucket.find((strike) => strike.kind === "userId")?.value.trim() ?? "";
     const count = bucket.reduce((highest, strike) => Math.max(highest, strike.count), 0);
-    const order = recent.find((item) => (phone && item.phone === phone) || (userId && item.userId === userId));
+    const order = recent.find(
+      (item) =>
+        (phoneStrike && phoneKey(item.phone) === phoneKey(phoneStrike)) || (userId && item.userId.trim() === userId),
+    );
+    const phone = order?.phone || displayPhone(phoneStrike);
     const name = order?.name || "";
-    const label = name && phone ? `${name} · ${phone}` : name ? `${name} · LINE 客人` : phone || "LINE 客人";
-    return { key: `${phone}|${userId}`, label, phone, userId, count };
+    const label = name && phone ? `${name} · ${phone}` : name || phone || "LINE 客人";
+    return { key: `${phoneKey(phone)}|${userId}`, label, phone, userId, count };
   });
+}
+
+function phoneKey(value: string): string {
+  const digits = value.replace(/\D/g, "");
+  const local = digits.startsWith("886") ? digits.slice(3) : digits;
+  return local.replace(/^0+/, "");
+}
+
+function displayPhone(value: string): string {
+  const key = phoneKey(value);
+  if (key.length === 9) return `0${key}`;
+  return value.trim();
 }
 
 function LoginCard({ onSuccess }: { onSuccess: () => void }) {
