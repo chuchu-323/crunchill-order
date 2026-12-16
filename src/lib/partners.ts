@@ -50,6 +50,23 @@ export async function loadPartnerDirectory(): Promise<{ ready: true; partners: P
   return { ready: true, partners: parseStored(record.partners) };
 }
 
+export function replaceOwnPin(
+  existing: readonly PartnerStored[],
+  id: PartnerId,
+  pin: string,
+): { partners: PartnerStored[] } | { error: "PIN_TAKEN" | "BAD_REQUEST" } {
+  if (!/^\d{4}$/.test(pin) || !isConfigured(existing)) return { error: "BAD_REQUEST" };
+  const self = existing.find((partner) => partner.id === id);
+  if (!self) return { error: "BAD_REQUEST" };
+  for (const partner of existing) {
+    if (partner.id !== id && verifyPin(pin, partner.pinHash)) return { error: "PIN_TAKEN" };
+  }
+  const pinHash = hashPin(pin);
+  return {
+    partners: existing.map((partner) => (partner.id === id ? { ...partner, pinHash } : { id: partner.id, name: partner.name, pinHash: partner.pinHash })),
+  };
+}
+
 export function buildPartnerSave(
   input: unknown,
   existing: readonly PartnerStored[],

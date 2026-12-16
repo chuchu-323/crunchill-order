@@ -12,7 +12,8 @@ import {
   type Weekday,
 } from "@/lib/business-hours";
 import type { ShopReport, StoredOrder, StrikeRecord } from "@/lib/reports";
-import { orderKey, phoneKey, regularMarks, type RegularMark } from "@/lib/regulars";
+import { groupBans, type CustomerBan } from "@/lib/bans";
+import { orderKey, regularMarks, type RegularMark } from "@/lib/regulars";
 import type { AuditEntry, StoreStatus } from "@/lib/shop-records";
 
 const CLOSE_REASONS = ["今日已打烊休息", "換油整理中", "今日鮮雞已售完，提早打烊"] as const;
@@ -45,6 +46,7 @@ export function AdminApp() {
   const [revision, setRevision] = useState(0);
   const loadRef = useRef<(mode?: "initial" | "refresh") => Promise<void>>(async () => {});
   const busyRef = useRef(false);
+  const trustActorRef = useRef<PartnerPublic | null>(null);
 
   async function load(mode: "initial" | "refresh" = "refresh") {
     if (busyRef.current) return;
@@ -63,15 +65,17 @@ export function AdminApp() {
         setSession(EMPTY_SESSION);
         return;
       }
-      const sessionPayload = (await sessionResponse.json()) as SessionState & { ok?: boolean };
+      const sessionPayload = (await sessionResponse.json()) as SessionState & { ok?: boolean; actor?: PartnerPublic | null };
+      const trusted = trustActorRef.current;
+      trustActorRef.current = null;
       const nextSession: SessionState = sessionResponse.ok
         ? {
             scriptReady: sessionPayload.scriptReady === true,
             configured: sessionPayload.configured === true,
             partners: Array.isArray(sessionPayload.partners) ? sessionPayload.partners : [],
-            actor: sessionPayload.actor ?? null,
+            actor: sessionPayload.actor ?? trusted,
           }
-        : EMPTY_SESSION;
+        : { ...EMPTY_SESSION, actor: trusted };
       setSession(nextSession);
       const payload = (await dataResponse.json()) as { ok?: boolean; error?: string } & Partial<DashboardData>;
       if (!dataResponse.ok || !payload.ok || !payload.store || !payload.report) {
@@ -117,7 +121,15 @@ export function AdminApp() {
 
   const pull = usePullToRefresh(phase === "ready", () => loadRef.current("refresh"));
 
+  function enterWith(actor: PartnerPublic) {
+    trustActorRef.current = actor;
+    setSession((current) => ({ ...current, actor }));
+    setPhase("ready");
+    void load("refresh");
+  }
+
   async function logout() {
+    trustActorRef.current = null;
     await fetch("/api/admin/logout", { method: "POST" });
     setData(null);
     setSession(EMPTY_SESSION);
@@ -125,6 +137,7 @@ export function AdminApp() {
   }
 
   async function switchPartner() {
+    trustActorRef.current = null;
     await fetch("/api/admin/partner", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -162,7 +175,7 @@ export function AdminApp() {
   if (phase === "pin") {
     return (
       <Shell>
-        <PinCard partners={session.partners} onDone={() => void load("refresh")} onLogout={() => void logout()} />
+        <PinCard partners={session.partners} onDone={enterWith} onLogout={() => void logout()} />
       </Shell>
     );
   }
@@ -359,9 +372,9 @@ function Dashboard({
       <Fold title="操作紀錄" meta={data.audits[0] ? data.audits[0].actor : "還沒有"}>
         <AuditList audits={data.audits} />
       </Fold>
-      {session.scriptReady && session.configured ? (
-        <Fold title="合夥人密碼" meta="三位各自一組">
-          <PartnerEditor mode="update" partners={session.partners} onDone={onReload} />
+      {session.actor ? (
+        <Fold title="我的四位數密碼" meta={session.actor.name}>
+          <OwnPinForm name={session.actor.name} />
         </Fold>
       ) : null}
     </>
@@ -809,7 +822,7 @@ function Blacklist({
     const response = await fetch("/api/admin/action", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "unban_user", userId: person.userId, phone: person.phone }),
+      body: JSON.stringify({ action: "unban_user", userIds: person.userIds, phones: person.phones }),
     });
     setBusyKey(null);
     const problem = await actionError(response, "沒有解除，請再試一次。");
@@ -822,7 +835,7 @@ function Blacklist({
 
   return (
     <div>
-      <p className="text-sm leading-6 text-muted">同一位客人只列一筆。按一次解除，電話和 LINE 一起歸零。滿 2 次棄單就不能再訂。</p>
+      <p className="text-sm leading-6 text-muted">同一組 LINE 的不同電話，或同一支電話的不同 LINE，都綁成同一位客人。按一次解除，相關的電話和 LINE 一起歸零。</p>
       {people.length === 0 ? <p className="mt-3 text-sm text-muted">目前沒有棄單紀錄。</p> : null}
       <ul className="mt-3 space-y-3">
         {people.map((person) => (
@@ -847,86 +860,6 @@ function Blacklist({
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
     </div>
   );
-}
-
-type CustomerBan = {
-  key: string;
-  label: string;
-  phone: string;
-  userId: string;
-  count: number;
-};
-
-function groupBans(orders: readonly StoredOrder[], strikes: readonly StrikeRecord[]): CustomerBan[] {
-  const active = strikes.filter((strike) => strike.count > 0 && strike.value.length > 0);
-  const parent = active.map((_, position) => position);
-  const find = (position: number): number => {
-    let cursor = position;
-    while (parent[cursor] !== cursor) {
-      parent[cursor] = parent[parent[cursor] ?? cursor] ?? cursor;
-      cursor = parent[cursor] ?? cursor;
-    }
-    return cursor;
-  };
-  const unite = (left: number, right: number) => {
-    const leftRoot = find(left);
-    const rightRoot = find(right);
-    if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;
-  };
-
-  const phoneSlots = new Map<string, number[]>();
-  const lineSlots = new Map<string, number[]>();
-  active.forEach((strike, position) => {
-    if (strike.kind === "phone") {
-      const key = phoneKey(strike.value);
-      if (!key) return;
-      phoneSlots.set(key, [...(phoneSlots.get(key) ?? []), position]);
-      return;
-    }
-    const key = strike.value.trim();
-    if (!key) return;
-    lineSlots.set(key, [...(lineSlots.get(key) ?? []), position]);
-  });
-
-  for (const order of orders) {
-    const phones = phoneSlots.get(phoneKey(order.phone)) ?? [];
-    const lines = lineSlots.get(order.userId.trim()) ?? [];
-    const slots = [...phones, ...lines];
-    for (let index = 1; index < slots.length; index += 1) {
-      const first = slots[0];
-      const next = slots[index];
-      if (first !== undefined && next !== undefined) unite(first, next);
-    }
-  }
-
-  const buckets = new Map<number, StrikeRecord[]>();
-  active.forEach((strike, position) => {
-    const root = find(position);
-    const bucket = buckets.get(root) ?? [];
-    bucket.push(strike);
-    buckets.set(root, bucket);
-  });
-
-  const recent = [...orders].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  return [...buckets.values()].map((bucket) => {
-    const phoneStrike = bucket.find((strike) => strike.kind === "phone")?.value ?? "";
-    const userId = bucket.find((strike) => strike.kind === "userId")?.value.trim() ?? "";
-    const count = bucket.reduce((highest, strike) => Math.max(highest, strike.count), 0);
-    const order = recent.find(
-      (item) =>
-        (phoneStrike && phoneKey(item.phone) === phoneKey(phoneStrike)) || (userId && item.userId.trim() === userId),
-    );
-    const phone = order?.phone || displayPhone(phoneStrike);
-    const name = order?.name || "";
-    const label = name && phone ? `${name} · ${phone}` : name || phone || "LINE 客人";
-    return { key: `${phoneKey(phone)}|${userId}`, label, phone, userId, count };
-  });
-}
-
-function displayPhone(value: string): string {
-  const key = phoneKey(value);
-  if (key.length === 9) return `0${key}`;
-  return value.trim();
 }
 
 function LoginCard({ onSuccess }: { onSuccess: () => void }) {
@@ -1204,13 +1137,14 @@ function Fold({
 }) {
   const [open, setOpen] = useState(nudge > 0);
   const lastNudge = useRef(nudge);
+  const sectionRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (nudge > lastNudge.current) setOpen(true);
     lastNudge.current = nudge;
   }, [nudge]);
 
   return (
-    <section className="rounded-3xl border border-[#E7C3B0] bg-white">
+    <section ref={sectionRef} className="rounded-3xl border border-[#E7C3B0] bg-white">
       <button
         type="button"
         aria-expanded={open}
@@ -1223,7 +1157,21 @@ function Fold({
           <span className="text-sm font-bold text-muted">{open ? "收合" : "展開"}</span>
         </span>
       </button>
-      {open ? <div className="border-t border-stroke px-4 py-4">{children}</div> : null}
+      {open ? (
+        <>
+          <div className="border-t border-stroke px-4 py-4">{children}</div>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              sectionRef.current?.scrollIntoView({ block: "start" });
+            }}
+            className="flex h-12 w-full items-center justify-center border-t border-stroke text-sm font-bold text-ink"
+          >
+            收合{title}
+          </button>
+        </>
+      ) : null}
     </section>
   );
 }
@@ -1251,16 +1199,19 @@ function PinCard({
   onLogout,
 }: {
   partners: PartnerPublic[];
-  onDone: () => void;
+  onDone: (actor: PartnerPublic) => void;
   onLogout: () => void;
 }) {
   const [partnerId, setPartnerId] = useState(partners[0]?.id ?? "1");
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (submitting.current || pin.length !== 4) return;
+    submitting.current = true;
     setBusy(true);
     setError("");
     const response = await fetch("/api/admin/partner", {
@@ -1268,11 +1219,16 @@ function PinCard({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "unlock", id: partnerId, pin }),
     });
-    setBusy(false);
     if (response.ok) {
-      onDone();
-      return;
+      const payload = (await response.json()) as { actor?: PartnerPublic };
+      const actor = payload.actor ?? partners.find((partner) => partner.id === partnerId);
+      if (actor) {
+        onDone(actor);
+        return;
+      }
     }
+    submitting.current = false;
+    setBusy(false);
     setError("四位數密碼不正確。");
   }
 
@@ -1305,11 +1261,86 @@ function PinCard({
         />
       </label>
       {error ? <p className="mt-3 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
-      <button type="submit" disabled={busy || pin.length !== 4} className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40">
+      <button
+        type="submit"
+        disabled={busy || pin.length !== 4}
+        onMouseDown={(event) => event.preventDefault()}
+        className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40"
+      >
         {busy ? "確認中…" : "進入後台"}
       </button>
       <button type="button" onClick={onLogout} className="mt-2 h-11 w-full rounded-xl text-sm font-bold text-muted">
         登出
+      </button>
+    </form>
+  );
+}
+
+function OwnPinForm({ name }: { name: string }) {
+  const [pin, setPin] = useState("");
+  const [again, setAgain] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    setMessage("");
+    if (!/^\d{4}$/.test(pin)) {
+      setError("密碼要是四位數字。");
+      return;
+    }
+    if (pin !== again) {
+      setError("兩次密碼不一樣。");
+      return;
+    }
+    setBusy(true);
+    const response = await fetch("/api/admin/partner", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "change_pin", pin }),
+    });
+    setBusy(false);
+    if (response.ok) {
+      setPin("");
+      setAgain("");
+      setMessage("已更新。下次用新的四位數密碼進入。");
+      return;
+    }
+    const payload = (await response.json().catch(() => ({}))) as { error?: string };
+    if (payload.error === "PIN_TAKEN") setError("這組密碼和另一位合夥人相同，請換一組。");
+    else if (payload.error === "SCRIPT_OUTDATED") setError("試算表程式還沒更新，請先貼上新的 gas/Code.gs 並部署新版本。");
+    else setError("沒有儲存，請再試一次。");
+  }
+
+  return (
+    <form onSubmit={(event) => void submit(event)}>
+      <p className="text-sm leading-6 text-muted">只改 {name} 自己的四位數密碼。其他合夥人的名字和密碼不會出現在這裡。</p>
+      <label className="mt-3 block text-sm font-bold text-ink">
+        新的四位數密碼
+        <input
+          inputMode="numeric"
+          autoComplete="off"
+          value={pin}
+          onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 4))}
+          className="mt-2 h-11 w-full rounded-xl border border-stroke px-3 text-base font-bold tracking-[0.3em] outline-none focus:border-caramel"
+        />
+      </label>
+      <label className="mt-3 block text-sm font-bold text-ink">
+        再輸入一次
+        <input
+          inputMode="numeric"
+          autoComplete="off"
+          value={again}
+          onChange={(event) => setAgain(event.target.value.replace(/\D/g, "").slice(0, 4))}
+          className="mt-2 h-11 w-full rounded-xl border border-stroke px-3 text-base font-bold tracking-[0.3em] outline-none focus:border-caramel"
+        />
+      </label>
+      {error ? <p className="mt-3 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+      {message ? <p className="mt-3 text-sm font-bold text-caramel">{message}</p> : null}
+      <button type="submit" disabled={busy || pin.length !== 4} className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40">
+        {busy ? "儲存中…" : "更新我的密碼"}
       </button>
     </form>
   );

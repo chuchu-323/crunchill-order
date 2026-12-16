@@ -168,10 +168,17 @@ function markComplete_(body) {
 }
 
 function unbanUser_(body) {
-  zeroStrike_("userId", text_(body.userId));
-  zeroStrike_("phone", digits_(body.phone));
-  var phone = textPhone_(body.phone);
-  record_(body.actor, "解除黑名單", phone || "LINE 客人");
+  var phones = textList_(body.phones, body.phone);
+  var userIds = textList_(body.userIds, body.userId);
+  if (phones.length === 0 && userIds.length === 0) return { ok: false, error: "BAD_REQUEST" };
+  phones.forEach(function (phone) {
+    zeroStrike_("phone", phone);
+  });
+  userIds.forEach(function (userId) {
+    zeroStrike_("userId", userId);
+  });
+  var shown = phones.map(textPhone_).filter(Boolean).join("、");
+  record_(body.actor, "解除黑名單", shown || "LINE 客人");
   return { ok: true };
 }
 
@@ -278,9 +285,15 @@ function bumpStrike_(kind, value) {
 
 function zeroStrike_(kind, value) {
   if (!value) return;
-  var found = findStrike_(kind, value);
-  if (!found) return;
-  strikes_().getRange(found.row, 3).setValue(0);
+  var needle = kind === "phone" ? phoneKey_(value) : text_(value);
+  if (!needle) return;
+  var sheet = strikes_();
+  var rows = sheet.getDataRange().getValues();
+  for (var index = 1; index < rows.length; index += 1) {
+    if (String(rows[index][0]) !== kind) continue;
+    var current = kind === "phone" ? phoneKey_(rows[index][1]) : text_(rows[index][1]);
+    if (current === needle) sheet.getRange(index + 1, 3).setValue(0);
+  }
 }
 
 function strikeCount_(kind, value) {
@@ -425,6 +438,18 @@ function stringList_(value) {
   return list;
 }
 
+function textList_(many, one) {
+  var list = [];
+  var push = function (value) {
+    var text = text_(value);
+    if (!text || list.indexOf(text) !== -1) return;
+    list.push(text);
+  };
+  if (Array.isArray(many)) many.forEach(push);
+  push(one);
+  return list.slice(0, 30);
+}
+
 function text_(value) {
   return String(value == null ? "" : value).trim();
 }
@@ -497,9 +522,13 @@ function savePartners_(body) {
   if (last > 1) sheet.getRange(2, 1, last - 1, 3).clearContent();
   sheet.getRange(2, 1, 3, 3).setValues(rows);
   sheet.getRange(2, 2, 3, 2).setNumberFormat("@");
-  record_(body.actor || "初始設定", "更新合夥人密碼", rows.map(function (row) {
-    return row[1];
-  }).join("、"));
+  var summary = text_(body.summary);
+  if (!summary) {
+    summary = rows.map(function (row) {
+      return row[1];
+    }).join("、");
+  }
+  record_(body.actor || "初始設定", "更新合夥人密碼", summary);
   return { ok: true };
 }
 

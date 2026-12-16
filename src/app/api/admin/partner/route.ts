@@ -1,7 +1,7 @@
 import { connection } from "next/server";
 import { clearPartnerCookie, isAdminAuthenticated, readPartnerId, setPartnerCookie } from "@/lib/admin-auth";
 import { callGas, gasConfigured } from "@/lib/gas";
-import { buildPartnerSave, isConfigured, isPartnerId, loadPartnerDirectory, verifyPin } from "@/lib/partners";
+import { buildPartnerSave, isConfigured, isPartnerId, loadPartnerDirectory, replaceOwnPin, verifyPin } from "@/lib/partners";
 import { requireActor } from "@/lib/partner-gate";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -60,6 +60,7 @@ export async function POST(request: Request) {
   try {
     if (action === "unlock") return await unlock(body);
     if (action === "save") return await save(body);
+    if (action === "change_pin") return await changePin(body);
   } catch {
     return Response.json({ ok: false, error: "GAS_ERROR" }, { status: 502 });
   }
@@ -105,5 +106,26 @@ async function save(body: Record<string, unknown>) {
   const record = typeof payload === "object" && payload !== null ? (payload as { ok?: unknown }) : {};
   if (record.ok === false) return Response.json({ ok: false, error: "GAS_ERROR" }, { status: 502 });
   await clearPartnerCookie();
+  return Response.json({ ok: true });
+}
+
+async function changePin(body: Record<string, unknown>) {
+  const pin = typeof body.pin === "string" ? body.pin : "";
+  const directory = await loadPartnerDirectory();
+  if (!directory.ready) return Response.json({ ok: false, error: "SCRIPT_OUTDATED" }, { status: 409 });
+  const actor = await requireActor();
+  if (!actor.ok || !actor.name) return Response.json({ ok: false, error: "PARTNER_REQUIRED" }, { status: 401 });
+  const id = await readPartnerId();
+  if (!id || !isPartnerId(id)) return Response.json({ ok: false, error: "PARTNER_REQUIRED" }, { status: 401 });
+  const built = replaceOwnPin(directory.partners, id, pin);
+  if ("error" in built) return Response.json({ ok: false, error: built.error }, { status: 400 });
+  const payload = await callGas({
+    action: "save_partners",
+    actor: actor.name,
+    summary: "更改自己的四位數密碼",
+    partners: built.partners,
+  });
+  const record = typeof payload === "object" && payload !== null ? (payload as { ok?: unknown }) : {};
+  if (record.ok === false) return Response.json({ ok: false, error: "GAS_ERROR" }, { status: 502 });
   return Response.json({ ok: true });
 }

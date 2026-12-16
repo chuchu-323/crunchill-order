@@ -48,6 +48,25 @@ export async function POST(request: Request) {
     return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
   }
 
+  if (action === "unban_user") {
+    const phones = uniqueValues(body.phones, body.phone).map((value) => value.replace(/\D/g, "").slice(0, 20)).filter(Boolean);
+    const userIds = uniqueValues(body.userIds, body.userId).map((value) => value.slice(0, 80)).filter(Boolean);
+    if (phones.length === 0 && userIds.length === 0) return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
+    try {
+      for (const phone of phones) {
+        const failed = await runGas({ action: "unban_user", phone, userId: "", actor: actor.name });
+        if (failed) return failed;
+      }
+      for (const userId of userIds) {
+        const failed = await runGas({ action: "unban_user", phone: "", userId, actor: actor.name });
+        if (failed) return failed;
+      }
+    } catch {
+      return Response.json({ ok: false, error: "GAS_ERROR" }, { status: 502 });
+    }
+    return Response.json({ ok: true });
+  }
+
   const forwarded = sanitize(action, body, actor.name);
   if (!forwarded) return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
 
@@ -81,8 +100,27 @@ function sanitize(action: string, body: Record<string, unknown>, actor: string):
     if (!orderId) return null;
     return { action, orderId, createdAt, actor };
   }
-  const userId = typeof body.userId === "string" ? body.userId.trim().slice(0, 80) : "";
-  const phone = typeof body.phone === "string" ? body.phone.replace(/\D/g, "").slice(0, 20) : "";
-  if (!userId && !phone) return null;
-  return { action: "unban_user", userId, phone, actor };
+  return null;
+}
+
+function uniqueValues(many: unknown, one: unknown): string[] {
+  const source = Array.isArray(many) ? many : [];
+  const values = [...source, one];
+  const seen = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const text = value.trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+  }
+  return [...seen].slice(0, 30);
+}
+
+async function runGas(body: Record<string, unknown>): Promise<Response | null> {
+  const payload = await callGas(body);
+  const record = typeof payload === "object" && payload !== null ? (payload as { ok?: unknown; error?: unknown }) : {};
+  if (record.ok === false) {
+    return Response.json({ ok: false, error: typeof record.error === "string" ? record.error : "GAS_ERROR" }, { status: 502 });
+  }
+  return null;
 }
