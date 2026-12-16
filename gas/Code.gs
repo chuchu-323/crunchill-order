@@ -61,6 +61,7 @@ function handle_(body) {
   if (action === "set_sold_out") return setSoldOut_(body);
   if (action === "mark_noshow") return markNoshow_(body);
   if (action === "mark_complete") return markComplete_(body);
+  if (action === "delete_order") return deleteOrder_(body);
   if (action === "unban_user") return unbanUser_(body);
   if (action === "get_admin_data") return adminData_();
   if (action === "get_partners") return { ok: true, partners: readPartners_() };
@@ -153,6 +154,16 @@ function markNoshow_(body) {
   bumpStrike_("userId", text_(found.values[COL_LINE]));
   bumpStrike_("phone", digits_(found.values[COL_PHONE]));
   record_(body.actor, "標記棄單", text_(body.orderId));
+  return { ok: true };
+}
+
+function deleteOrder_(body) {
+  var found = findOrder_(text_(body.orderId), text_(body.createdAt));
+  if (!found) return { ok: true };
+  var status = orderStatus_(found.values[COL_STATUS]);
+  if (status !== "已棄單") return { ok: false, error: "ORDER_CLOSED" };
+  found.sheet.deleteRow(found.rowNumber);
+  record_(body.actor, "刪除棄單紀錄", text_(body.orderId));
   return { ok: true };
 }
 

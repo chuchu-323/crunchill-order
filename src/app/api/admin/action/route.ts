@@ -4,7 +4,7 @@ import { callGas, gasConfigured } from "@/lib/gas";
 import { writeBusinessHours } from "@/lib/hours-store";
 import { requireActor } from "@/lib/partner-gate";
 
-const ACTIONS = new Set(["set_store_status", "set_sold_out", "mark_noshow", "mark_complete", "unban_user"]);
+const ACTIONS = new Set(["set_store_status", "set_sold_out", "mark_noshow", "mark_complete", "delete_order", "unban_user"]);
 
 export async function POST(request: Request) {
   if (!(await isAdminAuthenticated())) {
@@ -94,7 +94,7 @@ function sanitize(action: string, body: Record<string, unknown>, actor: string):
     const soldOutItems = [...new Set(names.filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean))].slice(0, 200);
     return { action, soldOutItems, actor };
   }
-  if (action === "mark_noshow" || action === "mark_complete") {
+  if (action === "mark_noshow" || action === "mark_complete" || action === "delete_order") {
     const orderId = typeof body.orderId === "string" ? body.orderId.trim().slice(0, 80) : "";
     const createdAt = typeof body.createdAt === "string" ? body.createdAt.trim().slice(0, 40) : "";
     if (!orderId) return null;

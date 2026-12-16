@@ -7,7 +7,22 @@ export type CustomerBan = {
   phones: string[];
   userIds: string[];
   count: number;
+  dateKey: string;
 };
+
+export function orderDayKey(order: Pick<StoredOrder, "pickupDate" | "createdAt">): string {
+  const pickup = order.pickupDate.trim();
+  if (/^\d{4}\/\d{2}\/\d{2}$/.test(pickup)) return pickup;
+  const created = new Date(order.createdAt);
+  if (Number.isNaN(created.getTime())) return "0000/00/00";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(created);
+  return parts.replaceAll("-", "/");
+}
 
 export function groupBans(orders: readonly StoredOrder[], strikes: readonly StrikeRecord[]): CustomerBan[] {
   const parent = new Map<string, string>();
@@ -44,7 +59,7 @@ export function groupBans(orders: readonly StoredOrder[], strikes: readonly Stri
     const root = find(key);
     const existing = buckets.get(root);
     if (existing) return existing;
-    const created: BanBucket = { phones: new Map(), userIds: new Set(), count: 0, name: "" };
+    const created: BanBucket = { phones: new Map(), userIds: new Set(), count: 0, name: "", dateKey: "" };
     buckets.set(root, created);
     return created;
   };
@@ -68,6 +83,7 @@ export function groupBans(orders: readonly StoredOrder[], strikes: readonly Stri
     const line = order.userId.trim();
     if (phone) bucket.phones.set(phone, order.phone.trim() || displayPhone(order.phone));
     if (line) bucket.userIds.add(line);
+    if (!bucket.dateKey) bucket.dateKey = orderDayKey(order);
     if (!bucket.name && order.name.trim()) bucket.name = order.name.trim();
   }
 
@@ -79,7 +95,7 @@ export function groupBans(orders: readonly StoredOrder[], strikes: readonly Stri
       const phoneText = phones.join("、");
       const label = bucket.name && phoneText ? `${bucket.name} · ${phoneText}` : bucket.name || phoneText || "LINE 客人";
       const key = `${[...bucket.phones.keys()].sort().join(",")}|${[...userIds].sort().join(",")}`;
-      return { key, label, phones, userIds, count: bucket.count };
+      return { key, label, phones, userIds, count: bucket.count, dateKey: bucket.dateKey || "0000/00/00" };
     });
 }
 
@@ -88,6 +104,7 @@ type BanBucket = {
   userIds: Set<string>;
   count: number;
   name: string;
+  dateKey: string;
 };
 
 function identityKeys(phone: string, userId: string): string[] {

@@ -12,7 +12,7 @@ import {
   type Weekday,
 } from "@/lib/business-hours";
 import type { ShopReport, StoredOrder, StrikeRecord } from "@/lib/reports";
-import { groupBans, type CustomerBan } from "@/lib/bans";
+import { groupBans, orderDayKey, type CustomerBan } from "@/lib/bans";
 import { orderKey, regularMarks, type RegularMark } from "@/lib/regulars";
 import type { AuditEntry, StoreStatus } from "@/lib/shop-records";
 
@@ -358,7 +358,15 @@ function Dashboard({
         <InventoryPanel soldOutItems={data.store.soldOutItems} onReload={onReload} />
       </Fold>
       <Fold title="棄單列表" meta={dropped.length > 0 ? `${dropped.length} 筆` : "沒有棄單"}>
-        <OrderList orders={dropped} marks={marks} onReload={onReload} showActions={false} empty="沒有棄單。" />
+        <OrderList
+          orders={dropped}
+          marks={marks}
+          onReload={onReload}
+          showActions={false}
+          allowDelete
+          empty="沒有棄單。"
+          hint="這裡是訂單明細裡的已棄單紀錄。刪掉只會移除這一筆，不會再改黑名單次數。"
+        />
       </Fold>
       <Fold title="已取餐列表" meta={pickedUp.length > 0 ? `${pickedUp.length} 筆` : "還沒有"}>
         <OrderList orders={pickedUp} marks={marks} onReload={onReload} showActions={false} empty="還沒有已取餐的訂單。" />
@@ -613,6 +621,7 @@ function OrderList({
   marks,
   onReload,
   showActions,
+  allowDelete = false,
   empty,
   hint,
 }: {
@@ -620,6 +629,7 @@ function OrderList({
   marks: Map<string, RegularMark>;
   onReload: () => Promise<void>;
   showActions: boolean;
+  allowDelete?: boolean;
   empty: string;
   hint?: string;
 }) {
@@ -643,36 +653,71 @@ function OrderList({
     await onReload();
   }
 
+  async function remove(order: StoredOrder) {
+    setError("");
+    setBusyId(order.id);
+    const response = await fetch("/api/admin/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete_order", orderId: order.id, createdAt: order.createdAt }),
+    });
+    setBusyId(null);
+    const problem = await actionError(response, "這筆棄單紀錄沒有刪掉，請再試一次。");
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    await onReload();
+  }
+
+  const groups = groupByDate(orders, (order) => orderDayKey(order));
+
   return (
     <div>
       {hint ? <p className="text-sm leading-6 text-muted">{hint}</p> : null}
-      {showActions ? <p className="mt-1 text-sm leading-6 text-muted">最新的訂單在最上面。棄單按一次即可，電話和 LINE 算同一位客人。</p> : null}
+      {showActions ? <p className="mt-1 text-sm leading-6 text-muted">依取餐日期排列，最新的日期在最上面。清單內可上下捲動。</p> : null}
       {orders.length === 0 ? <p className="mt-3 text-sm text-muted">{empty}</p> : null}
-      <ul className="mt-3 space-y-3 md:hidden">
-        {orders.map((order) => (
-          <li key={`${order.id}-${order.createdAt}`} className="rounded-2xl border border-stroke px-3 py-3">
-            <OrderFacts order={order} mark={marks.get(orderKey(order))} />
-            <OrderActions order={order} busyId={busyId} showActions={showActions} onUpdate={update} />
-          </li>
-        ))}
-      </ul>
       {orders.length > 0 ? (
-        <div className="mt-3 hidden overflow-x-auto md:block">
+        <ScrollPane>
+          {groups.map((group) => (
+            <section key={group.key}>
+              <h3 className="sticky top-0 z-10 bg-white py-2 text-sm font-black text-ink">{dayLabel(group.key)} · {group.items.length} 筆</h3>
+              <ul className="space-y-3 md:hidden">
+                {group.items.map((order) => (
+                  <li key={`${order.id}-${order.createdAt}`} className="rounded-2xl border border-stroke px-3 py-3">
+                    <OrderFacts order={order} mark={marks.get(orderKey(order))} />
+                    <OrderActions order={order} busyId={busyId} showActions={showActions} onUpdate={update} />
+                    {allowDelete ? <DeleteOrderButton order={order} busyId={busyId} onDelete={remove} /> : null}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </ScrollPane>
+      ) : null}
+      {orders.length > 0 ? (
+        <div className="mt-3 hidden max-h-[70vh] overflow-auto overscroll-contain md:block">
           <table className="w-full min-w-[920px] border-separate border-spacing-0 text-left text-sm">
             <thead>
               <tr className="text-xs text-muted">
-                {(showActions
+                {(showActions || allowDelete
                   ? ["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "狀態", "操作"]
                   : ["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "狀態"]
                 ).map((label) => (
-                  <th key={label} className="border-b border-stroke px-2 py-2 font-bold">
+                  <th key={label} className="sticky top-0 z-20 border-b border-stroke bg-white px-2 py-2 font-bold">
                     {label}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {orders.map((order) => (
+              {groups.flatMap((group) => [
+                <tr key={`day-${group.key}`}>
+                  <td colSpan={showActions || allowDelete ? 10 : 9} className="sticky top-8 z-10 bg-[#FFF4EC] px-2 py-2 text-sm font-black text-ink">
+                    {dayLabel(group.key)} · {group.items.length} 筆
+                  </td>
+                </tr>,
+                ...group.items.map((order) => (
                 <tr key={`${order.id}-${order.createdAt}`} className="align-top">
                   <td className="border-b border-stroke px-2 py-3 font-bold text-ink">{order.id}</td>
                   <td className="border-b border-stroke px-2 py-3 text-ink">{formatTaipei(order.createdAt)}</td>
@@ -692,19 +737,71 @@ function OrderList({
                   <td className="border-b border-stroke px-2 py-3">
                     <StatusBadge status={order.status} />
                   </td>
-                  {showActions ? (
+                  {showActions || allowDelete ? (
                     <td className="border-b border-stroke px-2 py-3">
                       <OrderActions order={order} busyId={busyId} showActions={showActions} onUpdate={update} />
+                      {allowDelete ? <DeleteOrderButton order={order} busyId={busyId} onDelete={remove} /> : null}
                     </td>
                   ) : null}
                 </tr>
-              ))}
+                )),
+              ])}
             </tbody>
           </table>
         </div>
       ) : null}
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
     </div>
+  );
+}
+
+function ScrollPane({ children }: { children: ReactNode }) {
+  return <div className="mt-3 max-h-[70vh] space-y-4 overflow-y-auto overscroll-contain pr-1">{children}</div>;
+}
+
+function groupByDate<T>(items: readonly T[], keyOf: (item: T) => string): { key: string; items: T[] }[] {
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const list = map.get(key);
+    if (list) list.push(item);
+    else map.set(key, [item]);
+  }
+  return [...map.entries()]
+    .sort((left, right) => right[0].localeCompare(left[0]))
+    .map(([key, grouped]) => ({ key, items: grouped }));
+}
+
+const WEEKDAY_NAME: Record<string, string> = { Sun: "日", Mon: "一", Tue: "二", Wed: "三", Thu: "四", Fri: "五", Sat: "六" };
+
+function dayLabel(key: string): string {
+  if (!/^\d{4}\/\d{2}\/\d{2}$/.test(key) || key === "0000/00/00") return "日期不明";
+  const [year, month, day] = key.split("/").map(Number);
+  const date = new Date(Date.UTC(year ?? 1970, (month ?? 1) - 1, day ?? 1, 4, 0, 0));
+  const weekday = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Taipei", weekday: "short" }).format(date);
+  const name = WEEKDAY_NAME[weekday];
+  return name ? `${key} 週${name}` : key;
+}
+
+function DeleteOrderButton({
+  order,
+  busyId,
+  onDelete,
+}: {
+  order: StoredOrder;
+  busyId: string | null;
+  onDelete: (order: StoredOrder) => Promise<void>;
+}) {
+  const busy = busyId === order.id;
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => void onDelete(order)}
+      className="mt-3 h-11 rounded-xl border border-[#E7B4A8] px-3 text-xs font-bold text-[#9F2D12] disabled:opacity-60 md:mt-0"
+    >
+      {busy ? "刪除中…" : "刪除這筆紀錄"}
+    </button>
   );
 }
 
@@ -837,26 +934,35 @@ function Blacklist({
     <div>
       <p className="text-sm leading-6 text-muted">同一組 LINE 的不同電話，或同一支電話的不同 LINE，都綁成同一位客人。按一次解除，相關的電話和 LINE 一起歸零。</p>
       {people.length === 0 ? <p className="mt-3 text-sm text-muted">目前沒有棄單紀錄。</p> : null}
-      <ul className="mt-3 space-y-3">
-        {people.map((person) => (
-          <li key={person.key} className="flex items-center justify-between gap-3 rounded-2xl border border-stroke px-3 py-3">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-ink">{person.label}</p>
-              <p className="mt-1 text-xs font-semibold text-[#9F2D12]">
-                棄單 {person.count} 次{person.count >= 2 ? " · 已鎖定" : ""}
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={busyKey === person.key}
-              onClick={() => void unban(person)}
-              className="h-11 shrink-0 rounded-xl border border-stroke px-3 text-xs font-bold text-ink disabled:opacity-60"
-            >
-              {busyKey === person.key ? "解除中…" : "解除"}
-            </button>
-          </li>
-        ))}
-      </ul>
+      {people.length > 0 ? (
+        <ScrollPane>
+          {groupByDate(people, (person) => person.dateKey).map((group) => (
+            <section key={group.key}>
+              <h3 className="sticky top-0 z-10 bg-white py-2 text-sm font-black text-ink">{dayLabel(group.key)} · {group.items.length} 人</h3>
+              <ul className="space-y-3">
+                {group.items.map((person) => (
+                  <li key={person.key} className="flex items-center justify-between gap-3 rounded-2xl border border-stroke px-3 py-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-bold text-ink">{person.label}</p>
+                      <p className="mt-1 text-xs font-semibold text-[#9F2D12]">
+                        棄單 {person.count} 次{person.count >= 2 ? " · 已鎖定" : ""}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyKey === person.key}
+                      onClick={() => void unban(person)}
+                      className="h-11 shrink-0 rounded-xl border border-stroke px-3 text-xs font-bold text-ink disabled:opacity-60"
+                    >
+                      {busyKey === person.key ? "解除中…" : "解除"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </ScrollPane>
+      ) : null}
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
     </div>
   );
