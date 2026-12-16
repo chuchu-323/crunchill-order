@@ -1,4 +1,4 @@
-import { adminConfigured, credentialsMatch, setAdminCookie } from "@/lib/admin-auth";
+import { adminConfigured, clearPartnerCookie, credentialsMatch, setAdminCookie } from "@/lib/admin-auth";
 
 export async function POST(request: Request) {
   if (!adminConfigured()) {
@@ -16,6 +16,7 @@ export async function POST(request: Request) {
   if (!credentialsMatch(username, password)) {
     return Response.json({ ok: false, error: "INVALID_LOGIN" }, { status: 401 });
   }
+  await clearPartnerCookie();
   await setAdminCookie();
   return Response.json({ ok: true });
 }

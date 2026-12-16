@@ -1,0 +1,109 @@
+import { connection } from "next/server";
+import { clearPartnerCookie, isAdminAuthenticated, readPartnerId, setPartnerCookie } from "@/lib/admin-auth";
+import { callGas, gasConfigured } from "@/lib/gas";
+import { buildPartnerSave, isConfigured, isPartnerId, loadPartnerDirectory, verifyPin } from "@/lib/partners";
+import { requireActor } from "@/lib/partner-gate";
+
+const NO_STORE = { "Cache-Control": "no-store" };
+
+export async function GET() {
+  await connection();
+  if (!(await isAdminAuthenticated())) {
+    return Response.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401, headers: NO_STORE });
+  }
+  if (!gasConfigured()) {
+    return Response.json({ ok: true, scriptReady: false, configured: false, partners: [], actor: null }, { headers: NO_STORE });
+  }
+  try {
+    const directory = await loadPartnerDirectory();
+    if (!directory.ready) {
+      return Response.json({ ok: true, scriptReady: false, configured: false, partners: [], actor: null }, { headers: NO_STORE });
+    }
+    const configured = isConfigured(directory.partners);
+    const id = await readPartnerId();
+    const actor = configured && id ? directory.partners.find((partner) => partner.id === id) : undefined;
+    return Response.json(
+      {
+        ok: true,
+        scriptReady: true,
+        configured,
+        partners: directory.partners.map(({ id: partnerId, name }) => ({ id: partnerId, name })),
+        actor: actor ? { id: actor.id, name: actor.name } : null,
+      },
+      { headers: NO_STORE },
+    );
+  } catch {
+    return Response.json({ ok: false, error: "GAS_ERROR" }, { status: 502, headers: NO_STORE });
+  }
+}
+
+export async function POST(request: Request) {
+  if (!(await isAdminAuthenticated())) {
+    return Response.json({ ok: false, error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  let body: Record<string, unknown> = {};
+  try {
+    const parsed = (await request.json()) as unknown;
+    body = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
+  }
+  const action = typeof body.action === "string" ? body.action : "";
+  if (action === "lock") {
+    await clearPartnerCookie();
+    return Response.json({ ok: true });
+  }
+  if (!gasConfigured()) {
+    return Response.json({ ok: false, error: "GAS_NOT_CONFIGURED" }, { status: 503 });
+  }
+
+  try {
+    if (action === "unlock") return await unlock(body);
+    if (action === "save") return await save(body);
+  } catch {
+    return Response.json({ ok: false, error: "GAS_ERROR" }, { status: 502 });
+  }
+  return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
+}
+
+async function unlock(body: Record<string, unknown>) {
+  const id = typeof body.id === "string" ? body.id : "";
+  const pin = typeof body.pin === "string" ? body.pin : "";
+  if (!isPartnerId(id) || !/^\d{4}$/.test(pin)) {
+    return Response.json({ ok: false, error: "INVALID_PIN" }, { status: 401 });
+  }
+  const directory = await loadPartnerDirectory();
+  if (!directory.ready) return Response.json({ ok: false, error: "SCRIPT_OUTDATED" }, { status: 409 });
+  const partner = directory.partners.find((item) => item.id === id);
+  if (!partner || !verifyPin(pin, partner.pinHash)) {
+    return Response.json({ ok: false, error: "INVALID_PIN" }, { status: 401 });
+  }
+  await setPartnerCookie(partner.id);
+  try {
+    await callGas({ action: "append_audit", actor: partner.name, label: "登入後台", summary: "以四位數密碼進入" });
+  } catch {
+    // The partner is already signed in. A missed log line should not block the door.
+  }
+  return Response.json({ ok: true, actor: { id: partner.id, name: partner.name } });
+}
+
+async function save(body: Record<string, unknown>) {
+  const directory = await loadPartnerDirectory();
+  if (!directory.ready) return Response.json({ ok: false, error: "SCRIPT_OUTDATED" }, { status: 409 });
+  const actor = await requireActor();
+  if (!actor.ok) return Response.json({ ok: false, error: actor.error }, { status: actor.status });
+  if (isConfigured(directory.partners) && !actor.name) {
+    return Response.json({ ok: false, error: "PARTNER_REQUIRED" }, { status: 401 });
+  }
+  const built = buildPartnerSave(body.partners, directory.partners);
+  if ("error" in built) return Response.json({ ok: false, error: built.error }, { status: 400 });
+  const payload = await callGas({
+    action: "save_partners",
+    actor: actor.name || "初始設定",
+    partners: built.partners,
+  });
+  const record = typeof payload === "object" && payload !== null ? (payload as { ok?: unknown }) : {};
+  if (record.ok === false) return Response.json({ ok: false, error: "GAS_ERROR" }, { status: 502 });
+  await clearPartnerCookie();
+  return Response.json({ ok: true });
+}

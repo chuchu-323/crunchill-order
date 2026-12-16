@@ -7,14 +7,17 @@
  * 3. 把網路應用程式網址填進 Next.js 的 GAS_WEBAPP_URL。
  * 4. 後台帳密填 ADMIN_USERNAME、ADMIN_PASSWORD。
  *
- * 試算表會自動建立「門市狀態」「訂單明細」「棄單計次」三個工作表。
+ * 試算表會自動建立「門市狀態」「訂單明細」「棄單計次」「合夥人」「操作紀錄」。
  * 訂單明細固定 10 欄：訂單編號、下單時間、訂購人、聯絡電話、取餐時間、餐點明細、總金額、備註、訂單狀態、LINE_ID。
  * 棄單計次以 LINE User ID 或手機號碼各自累計，任一達到 2 次即鎖定。
+ * 合夥人只存姓名和密碼雜湊。操作紀錄記下是哪一位合夥人改了後台。
  */
 
 var STORE_SHEET = "門市狀態";
 var ORDER_SHEET = "訂單明細";
 var STRIKE_SHEET = "棄單計次";
+var PARTNER_SHEET = "合夥人";
+var AUDIT_SHEET = "操作紀錄";
 var BAN_LIMIT = 2;
 var ORDER_HEADERS = ["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "訂單狀態", "LINE_ID"];
 var COL_CODE = 0;
@@ -60,6 +63,9 @@ function handle_(body) {
   if (action === "mark_complete") return markComplete_(body);
   if (action === "unban_user") return unbanUser_(body);
   if (action === "get_admin_data") return adminData_();
+  if (action === "get_partners") return { ok: true, partners: readPartners_() };
+  if (action === "save_partners") return savePartners_(body);
+  if (action === "append_audit") return appendAudit_(body);
   return { ok: false, error: "UNKNOWN_ACTION" };
 }
 
@@ -125,6 +131,7 @@ function setStoreStatus_(body) {
   writeStoreValue_("isOpen", isOpen ? "true" : "false");
   writeStoreValue_("closeReason", closeReason);
   writeStoreValue_("updatedAt", new Date().toISOString());
+  record_(body.actor, "營業狀態", isOpen ? "切換為營業中" : "切換為休息中：" + closeReason);
   return { ok: true };
 }
 
@@ -132,6 +139,7 @@ function setSoldOut_(body) {
   var names = stringList_(body.soldOutItems).slice(0, 200);
   writeStoreValue_("soldOutItems", JSON.stringify(names));
   writeStoreValue_("updatedAt", new Date().toISOString());
+  record_(body.actor, "商品庫存", names.length === 0 ? "全部恢復供應" : "售完 " + names.length + " 項");
   return { ok: true, soldOutItems: names };
 }
 
@@ -144,6 +152,7 @@ function markNoshow_(body) {
   found.sheet.getRange(found.rowNumber, COL_STATUS + 1).setValue("已棄單");
   bumpStrike_("userId", text_(found.values[COL_LINE]));
   bumpStrike_("phone", digits_(found.values[COL_PHONE]));
+  record_(body.actor, "標記棄單", text_(body.orderId));
   return { ok: true };
 }
 
@@ -154,12 +163,15 @@ function markComplete_(body) {
   if (status === "已棄單") return { ok: false, error: "ORDER_CLOSED" };
   if (status === "已完成") return { ok: true };
   found.sheet.getRange(found.rowNumber, COL_STATUS + 1).setValue("已完成");
+  record_(body.actor, "標記已取餐", text_(body.orderId));
   return { ok: true };
 }
 
 function unbanUser_(body) {
   zeroStrike_("userId", text_(body.userId));
   zeroStrike_("phone", digits_(body.phone));
+  var phone = textPhone_(body.phone);
+  record_(body.actor, "解除黑名單", phone || "LINE 客人");
   return { ok: true };
 }
 
@@ -201,6 +213,7 @@ function adminData_() {
     store: store,
     orders: orders,
     strikes: readStrikes_(),
+    audits: readAudits_(),
   };
 }
 
@@ -443,6 +456,85 @@ function iso_(value) {
     return value.toISOString();
   }
   return text_(value);
+}
+
+function readPartners_() {
+  var rows = sheetWithHeaders_(PARTNER_SHEET, ["代號", "姓名", "密碼雜湊"]).getDataRange().getValues();
+  var list = [];
+  var seen = {};
+  for (var index = 1; index < rows.length; index += 1) {
+    var id = text_(rows[index][0]);
+    var name = text_(rows[index][1]).slice(0, 20);
+    var pinHash = text_(rows[index][2]);
+    if ((id !== "1" && id !== "2" && id !== "3") || !name || pinHash.indexOf("scrypt$") !== 0 || seen[id]) continue;
+    seen[id] = true;
+    list.push({ id: id, name: name, pinHash: pinHash });
+  }
+  return list;
+}
+
+function savePartners_(body) {
+  var incoming = body.partners;
+  if (!Array.isArray(incoming) || incoming.length !== 3) return { ok: false, error: "BAD_REQUEST" };
+  var rows = [];
+  var seen = {};
+  for (var index = 0; index < incoming.length; index += 1) {
+    var item = incoming[index] || {};
+    var id = text_(item.id);
+    var name = text_(item.name).slice(0, 20);
+    var pinHash = text_(item.pinHash);
+    if ((id !== "1" && id !== "2" && id !== "3") || !name || pinHash.indexOf("scrypt$") !== 0 || seen[id]) {
+      return { ok: false, error: "BAD_REQUEST" };
+    }
+    seen[id] = true;
+    rows.push([id, name, pinHash]);
+  }
+  rows.sort(function (left, right) {
+    return left[0] < right[0] ? -1 : 1;
+  });
+  var sheet = sheetWithHeaders_(PARTNER_SHEET, ["代號", "姓名", "密碼雜湊"]);
+  var last = sheet.getLastRow();
+  if (last > 1) sheet.getRange(2, 1, last - 1, 3).clearContent();
+  sheet.getRange(2, 1, 3, 3).setValues(rows);
+  sheet.getRange(2, 2, 3, 2).setNumberFormat("@");
+  record_(body.actor || "初始設定", "更新合夥人密碼", rows.map(function (row) {
+    return row[1];
+  }).join("、"));
+  return { ok: true };
+}
+
+function appendAudit_(body) {
+  record_(body.actor, body.label, body.summary);
+  return { ok: true };
+}
+
+function readAudits_() {
+  var rows = sheetWithHeaders_(AUDIT_SHEET, ["時間", "合夥人", "動作", "摘要"]).getDataRange().getValues();
+  var list = [];
+  for (var index = 1; index < rows.length; index += 1) {
+    var action = text_(rows[index][2]);
+    if (!action) continue;
+    list.push({
+      at: iso_(rows[index][0]),
+      actor: text_(rows[index][1]),
+      action: action,
+      summary: text_(rows[index][3]),
+    });
+  }
+  list.sort(function (left, right) {
+    return String(right.at).localeCompare(String(left.at));
+  });
+  if (list.length > 80) list = list.slice(0, 80);
+  return list;
+}
+
+function record_(actor, action, summary) {
+  var name = text_(actor).slice(0, 40);
+  if (!name) return;
+  var sheet = sheetWithHeaders_(AUDIT_SHEET, ["時間", "合夥人", "動作", "摘要"]);
+  var row = sheet.getLastRow() + 1;
+  sheet.getRange(row, 1, 1, 4).setValues([[new Date().toISOString(), name, text_(action).slice(0, 40), text_(summary).slice(0, 200)]]);
+  sheet.getRange(row, 1).setNumberFormat("@").setValue(new Date().toISOString());
 }
 
 function json_(payload) {

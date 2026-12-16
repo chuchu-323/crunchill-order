@@ -16,13 +16,17 @@ export async function GET() {
     const payload = await callGas({ action: "get_admin_data" });
     const data = readAdminPayload(payload);
     const orders = [...data.orders].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-    return Response.json({
-      ok: true,
-      store: data.store,
-      orders,
-      strikes: data.strikes,
-      report: buildReport(orders),
-    });
+    return Response.json(
+      {
+        ok: true,
+        store: data.store,
+        orders,
+        strikes: data.strikes,
+        audits: data.audits,
+        report: buildReport(orders),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch {
     return Response.json({ ok: false, error: "GAS_ERROR" }, { status: 502 });
   }

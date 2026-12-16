@@ -7,6 +7,13 @@ export type StoreStatus = {
   soldOutItems: string[];
 };
 
+export type AuditEntry = {
+  at: string;
+  actor: string;
+  action: string;
+  summary: string;
+};
+
 export type StatusSnapshot = StoreStatus & {
   isBanned: boolean;
 };
@@ -26,6 +33,7 @@ export function readAdminPayload(payload: unknown): {
   store: StoreStatus;
   orders: StoredOrder[];
   strikes: StrikeRecord[];
+  audits: AuditEntry[];
 } {
   const record = asRecord(payload);
   const store = readStatus(record.store ?? record);
@@ -38,6 +46,10 @@ export function readAdminPayload(payload: unknown): {
     },
     orders: asList(record.orders).map(readOrder).filter((order) => order.id.length > 0),
     strikes: asList(record.strikes).map(readStrike).filter((strike) => strike.value.length > 0 && strike.count > 0),
+    audits: asList(record.audits)
+      .map(readAudit)
+      .filter((entry) => entry.action.length > 0)
+      .slice(0, 80),
   };
 }
 
@@ -79,6 +91,16 @@ function readOrder(value: unknown): StoredOrder {
     pieceCount: asCount(record.pieceCount),
     status: normalizeStatus(asString(record.status)),
     note: asString(record.note),
+  };
+}
+
+function readAudit(value: unknown): AuditEntry {
+  const record = asRecord(value);
+  return {
+    at: asString(record.at),
+    actor: asString(record.actor),
+    action: asString(record.action),
+    summary: asString(record.summary),
   };
 }
 

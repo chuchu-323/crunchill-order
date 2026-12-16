@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 
 const COOKIE_NAME = "crunchill_admin";
+const PARTNER_COOKIE = "crunchill_partner";
 const MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 
 export async function isAdminAuthenticated(): Promise<boolean> {
@@ -11,18 +12,47 @@ export async function isAdminAuthenticated(): Promise<boolean> {
 
 export async function setAdminCookie(): Promise<void> {
   const jar = await cookies();
-  jar.set(COOKIE_NAME, createToken(), {
+  jar.set(COOKIE_NAME, createToken(), cookieOptions());
+}
+
+function cookieOptions() {
+  return {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
+    sameSite: "lax" as const,
     path: "/",
     maxAge: MAX_AGE_SECONDS,
-  });
+  };
 }
 
 export async function clearAdminCookie(): Promise<void> {
   const jar = await cookies();
   jar.delete(COOKIE_NAME);
+}
+
+export async function setPartnerCookie(partnerId: string): Promise<void> {
+  const jar = await cookies();
+  const expires = Date.now() + MAX_AGE_SECONDS * 1000;
+  const payload = `p1.${partnerId}.${expires}`;
+  jar.set(PARTNER_COOKIE, `${payload}.${sign(payload)}`, cookieOptions());
+}
+
+export async function clearPartnerCookie(): Promise<void> {
+  const jar = await cookies();
+  jar.delete(PARTNER_COOKIE);
+}
+
+export async function readPartnerId(): Promise<string | null> {
+  const jar = await cookies();
+  const token = jar.get(PARTNER_COOKIE)?.value;
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 4 || parts[0] !== "p1") return null;
+  const payload = `${parts[0]}.${parts[1]}.${parts[2]}`;
+  if (!safeEqual(parts[3] ?? "", sign(payload))) return null;
+  const expires = Number(parts[2]);
+  if (!Number.isFinite(expires) || expires <= Date.now()) return null;
+  return parts[1] ?? null;
 }
 
 export function credentialsMatch(username: string, password: string): boolean {

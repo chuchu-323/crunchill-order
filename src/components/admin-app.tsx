@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { INVENTORY_GROUPS } from "@/data/menu";
 import {
   closeTimeChoices,
@@ -12,93 +12,207 @@ import {
   type Weekday,
 } from "@/lib/business-hours";
 import type { ShopReport, StoredOrder, StrikeRecord } from "@/lib/reports";
-import type { StoreStatus } from "@/lib/shop-records";
+import { orderKey, phoneKey, regularMarks, type RegularMark } from "@/lib/regulars";
+import type { AuditEntry, StoreStatus } from "@/lib/shop-records";
 
 const CLOSE_REASONS = ["今日已打烊休息", "換油整理中", "今日鮮雞已售完，提早打烊"] as const;
+
+type PartnerPublic = { id: string; name: string };
+
+type SessionState = {
+  scriptReady: boolean;
+  configured: boolean;
+  partners: PartnerPublic[];
+  actor: PartnerPublic | null;
+};
 
 type DashboardData = {
   store: StoreStatus;
   orders: StoredOrder[];
   strikes: StrikeRecord[];
   report: ShopReport;
+  audits: AuditEntry[];
 };
 
-export function AdminApp() {
-  const [phase, setPhase] = useState<"loading" | "login" | "ready">("loading");
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loadError, setLoadError] = useState("");
+const EMPTY_SESSION: SessionState = { scriptReady: false, configured: false, partners: [], actor: null };
 
-  async function load() {
-    const response = await fetch("/api/admin/data", { cache: "no-store" });
-    if (response.status === 401) {
-      setPhase("login");
-      setData(null);
-      return;
-    }
-    const payload = (await response.json()) as { ok?: boolean; error?: string } & Partial<DashboardData>;
-    if (!response.ok || !payload.ok || !payload.store || !payload.report) {
-      setLoadError(errorText(payload.error));
+export function AdminApp() {
+  const [phase, setPhase] = useState<"loading" | "login" | "setup" | "pin" | "ready">("loading");
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [session, setSession] = useState<SessionState>(EMPTY_SESSION);
+  const [loadError, setLoadError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const loadRef = useRef<(mode?: "initial" | "refresh") => Promise<void>>(async () => {});
+  const busyRef = useRef(false);
+
+  async function load(mode: "initial" | "refresh" = "refresh") {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    if (mode === "initial") setPhase("loading");
+    else setRefreshing(true);
+    try {
+      const stamp = Date.now();
+      const [dataResponse, sessionResponse] = await Promise.all([
+        fetch(`/api/admin/data?t=${stamp}`, { cache: "no-store" }),
+        fetch(`/api/admin/partner?t=${stamp}`, { cache: "no-store" }),
+      ]);
+      if (dataResponse.status === 401 || sessionResponse.status === 401) {
+        setPhase("login");
+        setData(null);
+        setSession(EMPTY_SESSION);
+        return;
+      }
+      const sessionPayload = (await sessionResponse.json()) as SessionState & { ok?: boolean };
+      const nextSession: SessionState = sessionResponse.ok
+        ? {
+            scriptReady: sessionPayload.scriptReady === true,
+            configured: sessionPayload.configured === true,
+            partners: Array.isArray(sessionPayload.partners) ? sessionPayload.partners : [],
+            actor: sessionPayload.actor ?? null,
+          }
+        : EMPTY_SESSION;
+      setSession(nextSession);
+      const payload = (await dataResponse.json()) as { ok?: boolean; error?: string } & Partial<DashboardData>;
+      if (!dataResponse.ok || !payload.ok || !payload.store || !payload.report) {
+        setLoadError(errorText(payload.error));
+        if (mode === "initial") setData(null);
+      } else {
+        setData({
+          store: payload.store,
+          orders: payload.orders ?? [],
+          strikes: payload.strikes ?? [],
+          report: payload.report,
+          audits: payload.audits ?? [],
+        });
+        setLoadError("");
+        setRevision((current) => current + 1);
+      }
+      if (!sessionResponse.ok && dataResponse.ok) setLoadError("合夥人資料沒有載入，請按重新整理。");
+      if (nextSession.scriptReady && !nextSession.configured) {
+        setPhase("setup");
+        return;
+      }
+      if (nextSession.scriptReady && nextSession.configured && !nextSession.actor) {
+        setPhase("pin");
+        return;
+      }
       setPhase("ready");
-      return;
+    } catch {
+      setLoadError("後台資料沒有載入，請再試一次。");
+      setPhase((current) => (current === "loading" ? "ready" : current));
+    } finally {
+      busyRef.current = false;
+      setRefreshing(false);
     }
-    setData({
-      store: payload.store,
-      orders: payload.orders ?? [],
-      strikes: payload.strikes ?? [],
-      report: payload.report,
-    });
-    setLoadError("");
-    setPhase("ready");
   }
 
   useEffect(() => {
-    void load().catch(() => {
-      setLoadError("後台資料沒有載入，請再試一次。");
-      setPhase("ready");
-    });
+    loadRef.current = load;
+  });
+
+  useEffect(() => {
+    void loadRef.current("initial");
   }, []);
 
+  const pull = usePullToRefresh(phase === "ready", () => loadRef.current("refresh"));
+
+  async function logout() {
+    await fetch("/api/admin/logout", { method: "POST" });
+    setData(null);
+    setSession(EMPTY_SESSION);
+    setPhase("login");
+  }
+
+  async function switchPartner() {
+    await fetch("/api/admin/partner", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "lock" }),
+    });
+    setSession((current) => ({ ...current, actor: null }));
+    setPhase("pin");
+  }
+
   if (phase === "loading") {
-    return <Shell><p className="text-sm text-muted">正在確認登入狀態…</p></Shell>;
+    return (
+      <Shell>
+        <p className="text-sm text-muted">正在確認登入狀態…</p>
+      </Shell>
+    );
   }
   if (phase === "login") {
     return (
       <Shell>
         <LoginCard
           onSuccess={() => {
-            setPhase("loading");
-            void load();
+            void load("initial");
           }}
         />
+      </Shell>
+    );
+  }
+  if (phase === "setup") {
+    return (
+      <Shell>
+        <PartnerEditor mode="create" partners={session.partners} onDone={() => void load("refresh")} onLogout={() => void logout()} />
+      </Shell>
+    );
+  }
+  if (phase === "pin") {
+    return (
+      <Shell>
+        <PinCard partners={session.partners} onDone={() => void load("refresh")} onLogout={() => void logout()} />
       </Shell>
     );
   }
 
   return (
     <Shell>
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <h1 className="text-xl font-bold text-ink">營運後台</h1>
-        <button
-          type="button"
-          onClick={() => {
-            void fetch("/api/admin/logout", { method: "POST" }).then(() => {
-              setData(null);
-              setPhase("login");
-            });
-          }}
-          className="h-11 rounded-xl border border-stroke bg-white px-4 text-sm font-bold text-ink"
-        >
-          登出
-        </button>
+      {pull > 0 ? (
+        <p className="mb-3 text-center text-sm font-bold text-caramel">{pull >= 72 ? "放開以重新整理" : "往下拉重新整理"}</p>
+      ) : null}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-ink">營運後台</h1>
+          {session.actor ? <p className="mt-1 text-sm font-bold text-caramel">操作人 {session.actor.name}</p> : null}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void load("refresh")}
+            className="h-11 rounded-xl bg-caramel px-4 text-sm font-bold text-white disabled:opacity-60"
+          >
+            {refreshing ? "更新中…" : "重新整理"}
+          </button>
+          {session.actor ? (
+            <button type="button" onClick={() => void switchPartner()} className="h-11 rounded-xl border border-stroke bg-white px-4 text-sm font-bold text-ink">
+              切換合夥人
+            </button>
+          ) : null}
+          <button type="button" onClick={() => void logout()} className="h-11 rounded-xl border border-stroke bg-white px-4 text-sm font-bold text-ink">
+            登出
+          </button>
+        </div>
       </div>
       {loadError ? <p className="mb-4 rounded-2xl bg-[#FFF4EC] px-4 py-3 text-sm font-medium text-[#9F2D12]">{loadError}</p> : null}
-      <HoursPanel />
-      {data ? <Dashboard data={data} onReload={load} /> : null}
+      {!session.scriptReady ? (
+        <p className="mb-4 rounded-2xl border border-[#E7C3B0] bg-white px-4 py-3 text-sm leading-6 text-ink">
+          版面和重新整理已經可用。四位數密碼和操作紀錄要等試算表程式更新後才會啟動：把 gas/Code.gs 貼回 Apps Script，部署成新版本，再按重新整理。
+        </p>
+      ) : null}
+      <div className="space-y-3 pb-16">
+        <Fold title="門市營運時間" meta="最早 14:15">
+          <HoursPanel revision={revision} />
+        </Fold>
+        {data ? <Dashboard data={data} session={session} onReload={() => load("refresh")} /> : null}
+      </div>
     </Shell>
   );
 }
 
-function HoursPanel() {
+function HoursPanel({ revision }: { revision: number }) {
   const [hours, setHours] = useState<HoursPayload | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -107,7 +221,7 @@ function HoursPanel() {
 
   useEffect(() => {
     let active = true;
-    void fetch("/api/hours", { cache: "no-store" })
+    void fetch(`/api/hours?t=${Date.now()}`, { cache: "no-store" })
       .then((response) => response.json())
       .then((payload: unknown) => {
         if (!active) return;
@@ -120,7 +234,7 @@ function HoursPanel() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [revision]);
 
   function updateDay(key: Weekday, patch: Partial<HoursPayload[Weekday]>) {
     setHours((current) => (current ? { ...current, [key]: { ...current[key], ...patch } } : current));
@@ -138,17 +252,17 @@ function HoursPanel() {
       body: JSON.stringify({ action: "set_business_hours", hours }),
     });
     setSaving(false);
-    if (!response.ok) {
-      setError(response.status === 401 ? "請重新登入後再儲存。" : "營業時間沒有存進去，請再試一次。");
+    const problem = await actionError(response, "營業時間沒有存進去，請再試一次。");
+    if (problem) {
+      setError(problem);
       return;
     }
     setMessage("已更新，客人重新打開訂單就會看到新的取餐時段。");
   }
 
   return (
-    <section className="mb-4 rounded-3xl border border-[#E7C3B0] bg-white p-4">
-      <h2 className="text-base font-bold text-ink">每天最晚取餐</h2>
-      <p className="mt-1 text-sm leading-6 text-muted">最早可取餐 14:15。公休當天沒有時段。預設週一公休，其餘開到 21:45。</p>
+    <div>
+      <p className="text-sm leading-6 text-muted">最早可取餐 14:15。公休當天沒有時段。預設週一公休，其餘開到 21:45。</p>
       {hours ? (
         <div className="mt-3 space-y-2">
           {WEEKDAY_ORDER.map((key) => {
@@ -193,19 +307,64 @@ function HoursPanel() {
       )}
       {message ? <p className="mt-3 text-sm font-bold text-caramel">{message}</p> : null}
       {error ? <p className="mt-3 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
-    </section>
+    </div>
   );
 }
 
-function Dashboard({ data, onReload }: { data: DashboardData; onReload: () => Promise<void> }) {
+function Dashboard({
+  data,
+  session,
+  onReload,
+}: {
+  data: DashboardData;
+  session: SessionState;
+  onReload: () => Promise<void>;
+}) {
+  const marks = useMemo(() => regularMarks(data.orders, data.strikes), [data.orders, data.strikes]);
+  const pending = data.orders.filter((order) => order.status !== "已棄單" && order.status !== "已完成" && order.status !== "已取餐");
+  const dropped = data.orders.filter((order) => order.status === "已棄單");
+  const pickedUp = data.orders.filter((order) => order.status === "已完成" || order.status === "已取餐");
+  const soldOut = data.store.soldOutItems.length;
+
   return (
-    <div className="space-y-4 pb-16">
-      <StoreConsole store={data.store} onReload={onReload} />
-      <OrderList orders={data.orders} onReload={onReload} />
-      <InventoryPanel soldOutItems={data.store.soldOutItems} onReload={onReload} />
-      <ReportPanel report={data.report} />
-      <Blacklist orders={data.orders} strikes={data.strikes} onReload={onReload} />
-    </div>
+    <>
+      <Fold title="營業狀態" meta={data.store.isOpen ? "營業中" : "休息中"}>
+        <StoreConsole store={data.store} onReload={onReload} />
+      </Fold>
+      <Fold title="訂單列表" meta={pending.length > 0 ? `${pending.length} 筆未標記` : "沒有未標記"} nudge={pending.length}>
+        <OrderList
+          orders={pending}
+          marks={marks}
+          onReload={onReload}
+          showActions
+          empty="沒有未標記的訂單。"
+          hint="同一位客人，本週超過 4 次且沒有棄單，或本月滿 15 次，會標成常客。"
+        />
+      </Fold>
+      <Fold title="商品列表" meta={soldOut > 0 ? `${soldOut} 項售完` : "供應中"}>
+        <InventoryPanel soldOutItems={data.store.soldOutItems} onReload={onReload} />
+      </Fold>
+      <Fold title="棄單列表" meta={dropped.length > 0 ? `${dropped.length} 筆` : "沒有棄單"}>
+        <OrderList orders={dropped} marks={marks} onReload={onReload} showActions={false} empty="沒有棄單。" />
+      </Fold>
+      <Fold title="已取餐列表" meta={pickedUp.length > 0 ? `${pickedUp.length} 筆` : "還沒有"}>
+        <OrderList orders={pickedUp} marks={marks} onReload={onReload} showActions={false} empty="還沒有已取餐的訂單。" />
+      </Fold>
+      <Fold title="黑名單" meta={data.strikes.length > 0 ? "有紀錄" : "沒有"}>
+        <Blacklist orders={data.orders} strikes={data.strikes} onReload={onReload} />
+      </Fold>
+      <Fold title="營收報表" meta={`本月 ${data.report.month.orders} 單`}>
+        <ReportPanel report={data.report} />
+      </Fold>
+      <Fold title="操作紀錄" meta={data.audits[0] ? data.audits[0].actor : "還沒有"}>
+        <AuditList audits={data.audits} />
+      </Fold>
+      {session.scriptReady && session.configured ? (
+        <Fold title="合夥人密碼" meta="三位各自一組">
+          <PartnerEditor mode="update" partners={session.partners} onDone={onReload} />
+        </Fold>
+      ) : null}
+    </>
   );
 }
 
@@ -225,17 +384,17 @@ function StoreConsole({ store, onReload }: { store: StoreStatus; onReload: () =>
       body: JSON.stringify({ action: "set_store_status", isOpen, closeReason: isOpen ? "" : nextReason }),
     });
     setBusy(false);
-    if (!response.ok) {
-      setError("狀態沒有切換，請再試一次。");
+    const problem = await actionError(response, "狀態沒有切換，請再試一次。");
+    if (problem) {
+      setError(problem);
       return;
     }
     await onReload();
   }
 
   return (
-    <section className="rounded-3xl border border-[#E7C3B0] bg-white p-4">
-      <h2 className="text-base font-bold text-ink">門市營業狀態控制台</h2>
-      <p className="mt-3 text-lg font-bold text-ink">
+    <div>
+      <p className="text-lg font-bold text-ink">
         {store.isOpen ? "🟢 營業中｜開放線上預訂" : "🔴 休息中／已打烊｜已暫停線上預訂"}
       </p>
       {!store.isOpen && store.closeReason ? (
@@ -290,7 +449,7 @@ function StoreConsole({ store, onReload }: { store: StoreStatus; onReload: () =>
         </button>
       )}
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
-    </section>
+    </div>
   );
 }
 
@@ -313,8 +472,9 @@ function InventoryPanel({ soldOutItems, onReload }: { soldOutItems: string[]; on
       body: JSON.stringify({ action: "set_sold_out", soldOutItems: names }),
     });
     setBusy(false);
-    if (!response.ok) {
-      setError("庫存狀態沒有儲存，請再試一次。");
+    const problem = await actionError(response, "庫存狀態沒有儲存，請再試一次。");
+    if (problem) {
+      setError(problem);
       return;
     }
     await onReload();
@@ -325,9 +485,8 @@ function InventoryPanel({ soldOutItems, onReload }: { soldOutItems: string[]; on
   }
 
   return (
-    <section className="rounded-3xl border border-stroke bg-white p-4">
-      <div className="flex items-start justify-between gap-3">
-        <h2 className="text-base font-bold text-ink">品項庫存與今日售完管理</h2>
+    <div>
+      <div className="flex items-start justify-end gap-3">
         <button
           type="button"
           disabled={busy}
@@ -375,7 +534,7 @@ function InventoryPanel({ soldOutItems, onReload }: { soldOutItems: string[]; on
         儲存庫存狀態
       </button>
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
-    </section>
+    </div>
   );
 }
 
@@ -436,7 +595,21 @@ function ReportPanel({ report }: { report: ShopReport }) {
   );
 }
 
-function OrderList({ orders, onReload }: { orders: StoredOrder[]; onReload: () => Promise<void> }) {
+function OrderList({
+  orders,
+  marks,
+  onReload,
+  showActions,
+  empty,
+  hint,
+}: {
+  orders: StoredOrder[];
+  marks: Map<string, RegularMark>;
+  onReload: () => Promise<void>;
+  showActions: boolean;
+  empty: string;
+  hint?: string;
+}) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
 
@@ -449,23 +622,24 @@ function OrderList({ orders, onReload }: { orders: StoredOrder[]; onReload: () =
       body: JSON.stringify({ action, orderId: order.id, createdAt: order.createdAt }),
     });
     setBusyId(null);
-    if (!response.ok) {
-      setError(action === "mark_complete" ? "沒有標記成已取餐，請再試一次。" : "棄單沒有標記，請再試一次。");
+    const problem = await actionError(response, action === "mark_complete" ? "沒有標記成已取餐，請再試一次。" : "棄單沒有標記，請再試一次。");
+    if (problem) {
+      setError(problem);
       return;
     }
     await onReload();
   }
 
   return (
-    <section className="rounded-3xl border border-stroke bg-white p-4">
-      <h2 className="text-base font-bold text-ink">訂單明細</h2>
-      <p className="mt-1 text-sm leading-6 text-muted">最新的訂單在最上面。棄單按一次即可，電話和 LINE 算同一位客人。</p>
-      {orders.length === 0 ? <p className="mt-3 text-sm text-muted">還沒有訂單。</p> : null}
+    <div>
+      {hint ? <p className="text-sm leading-6 text-muted">{hint}</p> : null}
+      {showActions ? <p className="mt-1 text-sm leading-6 text-muted">最新的訂單在最上面。棄單按一次即可，電話和 LINE 算同一位客人。</p> : null}
+      {orders.length === 0 ? <p className="mt-3 text-sm text-muted">{empty}</p> : null}
       <ul className="mt-3 space-y-3 md:hidden">
         {orders.map((order) => (
           <li key={`${order.id}-${order.createdAt}`} className="rounded-2xl border border-stroke px-3 py-3">
-            <OrderFacts order={order} />
-            <OrderActions order={order} busyId={busyId} onUpdate={update} />
+            <OrderFacts order={order} mark={marks.get(orderKey(order))} />
+            <OrderActions order={order} busyId={busyId} showActions={showActions} onUpdate={update} />
           </li>
         ))}
       </ul>
@@ -474,7 +648,10 @@ function OrderList({ orders, onReload }: { orders: StoredOrder[]; onReload: () =
           <table className="w-full min-w-[920px] border-separate border-spacing-0 text-left text-sm">
             <thead>
               <tr className="text-xs text-muted">
-                {["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "狀態", "操作"].map((label) => (
+                {(showActions
+                  ? ["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "狀態", "操作"]
+                  : ["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "狀態"]
+                ).map((label) => (
                   <th key={label} className="border-b border-stroke px-2 py-2 font-bold">
                     {label}
                   </th>
@@ -486,7 +663,10 @@ function OrderList({ orders, onReload }: { orders: StoredOrder[]; onReload: () =
                 <tr key={`${order.id}-${order.createdAt}`} className="align-top">
                   <td className="border-b border-stroke px-2 py-3 font-bold text-ink">{order.id}</td>
                   <td className="border-b border-stroke px-2 py-3 text-ink">{formatTaipei(order.createdAt)}</td>
-                  <td className="border-b border-stroke px-2 py-3 text-ink">{order.name || "未填稱呼"}</td>
+                  <td className="border-b border-stroke px-2 py-3 text-ink">
+                    {order.name || "未填稱呼"}
+                    <RegularBadge mark={marks.get(orderKey(order))} />
+                  </td>
                   <td className="border-b border-stroke px-2 py-3">
                     <PhoneLink phone={order.phone} />
                   </td>
@@ -499,9 +679,11 @@ function OrderList({ orders, onReload }: { orders: StoredOrder[]; onReload: () =
                   <td className="border-b border-stroke px-2 py-3">
                     <StatusBadge status={order.status} />
                   </td>
-                  <td className="border-b border-stroke px-2 py-3">
-                    <OrderActions order={order} busyId={busyId} onUpdate={update} />
-                  </td>
+                  {showActions ? (
+                    <td className="border-b border-stroke px-2 py-3">
+                      <OrderActions order={order} busyId={busyId} showActions={showActions} onUpdate={update} />
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
@@ -509,11 +691,11 @@ function OrderList({ orders, onReload }: { orders: StoredOrder[]; onReload: () =
         </div>
       ) : null}
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
-    </section>
+    </div>
   );
 }
 
-function OrderFacts({ order }: { order: StoredOrder }) {
+function OrderFacts({ order, mark }: { order: StoredOrder; mark?: RegularMark }) {
   return (
     <div className="min-w-0">
       <div className="flex items-start justify-between gap-3">
@@ -524,7 +706,10 @@ function OrderFacts({ order }: { order: StoredOrder }) {
         <span className="text-muted">下單 </span>
         {formatTaipei(order.createdAt)}
       </p>
-      <p className="mt-1 text-sm font-bold text-ink">{order.name || "未填稱呼"}</p>
+      <p className="mt-1 text-sm font-bold text-ink">
+        {order.name || "未填稱呼"}
+        <RegularBadge mark={mark} />
+      </p>
       <p className="mt-1 text-sm">
         <PhoneLink phone={order.phone} />
       </p>
@@ -545,13 +730,16 @@ function OrderFacts({ order }: { order: StoredOrder }) {
 function OrderActions({
   order,
   busyId,
+  showActions,
   onUpdate,
 }: {
   order: StoredOrder;
   busyId: string | null;
+  showActions: boolean;
   onUpdate: (order: StoredOrder, action: "mark_complete" | "mark_noshow") => Promise<void>;
 }) {
   const busy = busyId === order.id;
+  if (!showActions) return null;
   if (order.status === "已棄單") return <p className="mt-3 text-xs font-bold text-[#9F2D12] md:mt-0">已計入棄單</p>;
   if (order.status === "已完成" || order.status === "已取餐") {
     return <p className="mt-3 text-xs font-bold text-[#3F7D4E] md:mt-0">已取餐</p>;
@@ -596,6 +784,12 @@ function StatusBadge({ status }: { status: string }) {
   return <span className={`inline-flex rounded-full px-2 py-1 text-xs font-bold ${tone}`}>{label}</span>;
 }
 
+function RegularBadge({ mark }: { mark?: RegularMark }) {
+  if (!mark?.regular) return null;
+  const detail = mark.month >= 15 ? `本月 ${mark.month} 次` : `本週 ${mark.week} 次`;
+  return <span className="ml-2 inline-flex rounded-full bg-[#FFF4EC] px-2 py-0.5 align-middle text-[11px] font-black text-caramel">常客 · {detail}</span>;
+}
+
 function Blacklist({
   orders,
   strikes,
@@ -618,17 +812,17 @@ function Blacklist({
       body: JSON.stringify({ action: "unban_user", userId: person.userId, phone: person.phone }),
     });
     setBusyKey(null);
-    if (!response.ok) {
-      setError("沒有解除，請再試一次。");
+    const problem = await actionError(response, "沒有解除，請再試一次。");
+    if (problem) {
+      setError(problem);
       return;
     }
     await onReload();
   }
 
   return (
-    <section className="rounded-3xl border border-stroke bg-white p-4">
-      <h2 className="text-base font-bold text-ink">黑名單與異常紀錄</h2>
-      <p className="mt-1 text-sm leading-6 text-muted">同一位客人只列一筆。按一次解除，電話和 LINE 一起歸零。滿 2 次棄單就不能再訂。</p>
+    <div>
+      <p className="text-sm leading-6 text-muted">同一位客人只列一筆。按一次解除，電話和 LINE 一起歸零。滿 2 次棄單就不能再訂。</p>
       {people.length === 0 ? <p className="mt-3 text-sm text-muted">目前沒有棄單紀錄。</p> : null}
       <ul className="mt-3 space-y-3">
         {people.map((person) => (
@@ -651,7 +845,7 @@ function Blacklist({
         ))}
       </ul>
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
-    </section>
+    </div>
   );
 }
 
@@ -727,12 +921,6 @@ function groupBans(orders: readonly StoredOrder[], strikes: readonly StrikeRecor
     const label = name && phone ? `${name} · ${phone}` : name || phone || "LINE 客人";
     return { key: `${phoneKey(phone)}|${userId}`, label, phone, userId, count };
   });
-}
-
-function phoneKey(value: string): string {
-  const digits = value.replace(/\D/g, "");
-  const local = digits.startsWith("886") ? digits.slice(3) : digits;
-  return local.replace(/^0+/, "");
 }
 
 function displayPhone(value: string): string {
@@ -925,4 +1113,337 @@ function errorText(code: string | undefined): string {
   if (code === "GAS_NOT_CONFIGURED") return "尚未設定 GAS_WEBAPP_URL，後台還無法讀寫試算表。";
   if (code === "UNAUTHORIZED") return "請重新登入。";
   return "試算表沒有回應，請確認 Apps Script 已部署。";
+}
+
+async function actionError(response: Response, fallback: string): Promise<string> {
+  if (response.ok) return "";
+  let code = "";
+  try {
+    const payload = (await response.json()) as { error?: string };
+    code = payload.error ?? "";
+  } catch {
+    code = "";
+  }
+  if (code === "PARTNER_REQUIRED") return "請先輸入四位數密碼，確認是哪一位合夥人。";
+  if (code === "ORDER_CLOSED") return "這張訂單已經取餐，不能再改成棄單。";
+  if (response.status === 401) return "請重新登入後再操作。";
+  return fallback;
+}
+
+function usePullToRefresh(enabled: boolean, onRefresh: () => Promise<void>): number {
+  const [pull, setPull] = useState(0);
+  const onRefreshRef = useRef(onRefresh);
+  useEffect(() => {
+    onRefreshRef.current = onRefresh;
+  });
+
+  useEffect(() => {
+    if (!enabled) return;
+    let startY = 0;
+    let tracking = false;
+    let distance = 0;
+
+    const onStart = (event: TouchEvent) => {
+      if (window.scrollY > 8) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("input, textarea, select")) return;
+      startY = event.touches[0]?.clientY ?? 0;
+      tracking = true;
+      distance = 0;
+    };
+    const onMove = (event: TouchEvent) => {
+      if (!tracking) return;
+      if (window.scrollY > 8) {
+        tracking = false;
+        distance = 0;
+        setPull(0);
+        return;
+      }
+      const next = (event.touches[0]?.clientY ?? 0) - startY;
+      if (next <= 0) {
+        distance = 0;
+        setPull(0);
+        return;
+      }
+      distance = Math.min(next, 120);
+      setPull(distance);
+      if (distance > 12 && event.cancelable) event.preventDefault();
+    };
+    const onEnd = () => {
+      if (!tracking) return;
+      tracking = false;
+      const shouldRefresh = distance >= 72;
+      distance = 0;
+      setPull(0);
+      if (shouldRefresh) void onRefreshRef.current();
+    };
+
+    window.addEventListener("touchstart", onStart, { passive: true });
+    window.addEventListener("touchmove", onMove, { passive: false });
+    window.addEventListener("touchend", onEnd);
+    return () => {
+      window.removeEventListener("touchstart", onStart);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("touchend", onEnd);
+    };
+  }, [enabled]);
+
+  return pull;
+}
+
+function Fold({
+  title,
+  meta,
+  nudge = 0,
+  children,
+}: {
+  title: string;
+  meta?: string;
+  nudge?: number;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(nudge > 0);
+  const lastNudge = useRef(nudge);
+  useEffect(() => {
+    if (nudge > lastNudge.current) setOpen(true);
+    lastNudge.current = nudge;
+  }, [nudge]);
+
+  return (
+    <section className="rounded-3xl border border-[#E7C3B0] bg-white">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+        className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left"
+      >
+        <span className="text-base font-bold text-ink">{title}</span>
+        <span className="flex items-center gap-2">
+          {meta ? <span className="rounded-full bg-[#FFF4EC] px-2 py-1 text-xs font-bold text-caramel">{meta}</span> : null}
+          <span className="text-sm font-bold text-muted">{open ? "收合" : "展開"}</span>
+        </span>
+      </button>
+      {open ? <div className="border-t border-stroke px-4 py-4">{children}</div> : null}
+    </section>
+  );
+}
+
+function AuditList({ audits }: { audits: AuditEntry[] }) {
+  if (audits.length === 0) return <p className="text-sm text-muted">還沒有操作紀錄。更新試算表程式並用四位數密碼登入後，每次改動都會記在這裡。</p>;
+  return (
+    <ul className="space-y-3">
+      {audits.map((entry) => (
+        <li key={`${entry.at}-${entry.actor}-${entry.action}-${entry.summary}`} className="rounded-2xl border border-stroke px-3 py-3">
+          <p className="text-sm font-bold text-ink">
+            {entry.actor || "未署名"} · {entry.action}
+          </p>
+          <p className="mt-1 text-sm text-ink">{entry.summary || "—"}</p>
+          <p className="mt-1 text-xs text-muted">{formatTaipei(entry.at)}</p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PinCard({
+  partners,
+  onDone,
+  onLogout,
+}: {
+  partners: PartnerPublic[];
+  onDone: () => void;
+  onLogout: () => void;
+}) {
+  const [partnerId, setPartnerId] = useState(partners[0]?.id ?? "1");
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    const response = await fetch("/api/admin/partner", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "unlock", id: partnerId, pin }),
+    });
+    setBusy(false);
+    if (response.ok) {
+      onDone();
+      return;
+    }
+    setError("四位數密碼不正確。");
+  }
+
+  return (
+    <form onSubmit={(event) => void submit(event)} className="mx-auto max-w-sm rounded-3xl border border-[#E7C3B0] bg-white p-5">
+      <h1 className="text-xl font-bold text-ink">確認是哪一位合夥人</h1>
+      <p className="mt-2 text-sm leading-6 text-muted">輸入自己的四位數密碼後才能改後台。之後的每筆操作都會記在這個名字下面。</p>
+      <div className="mt-4 grid grid-cols-1 gap-2">
+        {partners.map((partner) => (
+          <button
+            key={partner.id}
+            type="button"
+            aria-pressed={partnerId === partner.id}
+            onClick={() => setPartnerId(partner.id)}
+            className={`h-11 rounded-xl border px-3 text-sm font-bold ${partnerId === partner.id ? "border-caramel bg-[#FFF4EC] text-caramel" : "border-stroke bg-white text-ink"}`}
+          >
+            {partner.name}
+          </button>
+        ))}
+      </div>
+      <label className="mt-4 block text-sm font-bold text-ink">
+        四位數密碼
+        <input
+          inputMode="numeric"
+          type="password"
+          autoComplete="off"
+          value={pin}
+          onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 4))}
+          className="mt-2 h-12 w-full rounded-xl border border-stroke px-3 text-center text-lg font-bold tracking-[0.4em] outline-none focus:border-caramel"
+        />
+      </label>
+      {error ? <p className="mt-3 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+      <button type="submit" disabled={busy || pin.length !== 4} className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40">
+        {busy ? "確認中…" : "進入後台"}
+      </button>
+      <button type="button" onClick={onLogout} className="mt-2 h-11 w-full rounded-xl text-sm font-bold text-muted">
+        登出
+      </button>
+    </form>
+  );
+}
+
+function PartnerEditor({
+  mode,
+  partners,
+  onDone,
+  onLogout,
+}: {
+  mode: "create" | "update";
+  partners: PartnerPublic[];
+  onDone: () => void;
+  onLogout?: () => void;
+}) {
+  const [drafts, setDrafts] = useState(() =>
+    ["1", "2", "3"].map((id) => ({
+      id,
+      name: partners.find((partner) => partner.id === id)?.name ?? "",
+      pin: "",
+      again: "",
+    })),
+  );
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  function updateDraft(id: string, patch: Partial<(typeof drafts)[number]>) {
+    setDrafts((current) => current.map((draft) => (draft.id === id ? { ...draft, ...patch } : draft)));
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    for (const draft of drafts) {
+      if (!draft.name.trim()) {
+        setError("請填三位合夥人的姓名。");
+        return;
+      }
+      if (draft.pin !== draft.again) {
+        setError(`${draft.name.trim() || "合夥人"} 的兩次密碼不一樣。`);
+        return;
+      }
+      if (mode === "create" && draft.pin.length !== 4) {
+        setError("請為三位合夥人都設定四位數密碼。");
+        return;
+      }
+      if (draft.pin && draft.pin.length !== 4) {
+        setError("密碼要是四位數字。");
+        return;
+      }
+    }
+    const pins = drafts.map((draft) => draft.pin).filter((pin) => pin.length === 4);
+    if (new Set(pins).size !== pins.length) {
+      setError("三位的四位數密碼不能相同。");
+      return;
+    }
+    setBusy(true);
+    const response = await fetch("/api/admin/partner", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "save",
+        partners: drafts.map((draft) => ({ id: draft.id, name: draft.name.trim(), pin: draft.pin })),
+      }),
+    });
+    setBusy(false);
+    if (response.ok) {
+      onDone();
+      return;
+    }
+    const payload = (await response.json().catch(() => ({}))) as { error?: string };
+    if (payload.error === "PIN_TAKEN") setError("三位的四位數密碼不能相同。");
+    else if (payload.error === "PIN_REQUIRED") setError("請為三位合夥人都設定四位數密碼。");
+    else if (payload.error === "SCRIPT_OUTDATED") setError("試算表程式還沒更新，請先貼上新的 gas/Code.gs 並部署新版本。");
+    else if (payload.error === "PARTNER_REQUIRED") setError("請先用自己的四位數密碼進入後台，再改密碼。");
+    else setError("沒有儲存，請再試一次。");
+  }
+
+  return (
+    <form onSubmit={(event) => void submit(event)} className={mode === "create" ? "mx-auto max-w-sm rounded-3xl border border-[#E7C3B0] bg-white p-5" : ""}>
+      {mode === "create" ? (
+        <>
+          <h1 className="text-xl font-bold text-ink">設定三位合夥人</h1>
+          <p className="mt-2 text-sm leading-6 text-muted">各自取一個名字和四位數密碼。之後每次進後台都要輸入自己的密碼，改動會記在這個人名下。</p>
+        </>
+      ) : (
+        <p className="text-sm leading-6 text-muted">留白的密碼會維持原樣。改完後要重新輸入自己的四位數密碼。</p>
+      )}
+      <div className="mt-4 space-y-4">
+        {drafts.map((draft, index) => (
+          <fieldset key={draft.id} className="rounded-2xl border border-stroke px-3 py-3">
+            <legend className="px-1 text-xs font-bold text-muted">合夥人 {index + 1}</legend>
+            <label className="block text-sm font-bold text-ink">
+              姓名
+              <input
+                value={draft.name}
+                onChange={(event) => updateDraft(draft.id, { name: event.target.value.slice(0, 20) })}
+                className="mt-2 h-11 w-full rounded-xl border border-stroke px-3 text-base font-medium outline-none focus:border-caramel"
+              />
+            </label>
+            <label className="mt-3 block text-sm font-bold text-ink">
+              四位數密碼
+              <input
+                inputMode="numeric"
+                autoComplete="off"
+                value={draft.pin}
+                placeholder={mode === "update" ? "不改就留白" : ""}
+                onChange={(event) => updateDraft(draft.id, { pin: event.target.value.replace(/\D/g, "").slice(0, 4) })}
+                className="mt-2 h-11 w-full rounded-xl border border-stroke px-3 text-base font-bold tracking-[0.3em] outline-none focus:border-caramel"
+              />
+            </label>
+            <label className="mt-3 block text-sm font-bold text-ink">
+              再輸入一次
+              <input
+                inputMode="numeric"
+                autoComplete="off"
+                value={draft.again}
+                onChange={(event) => updateDraft(draft.id, { again: event.target.value.replace(/\D/g, "").slice(0, 4) })}
+                className="mt-2 h-11 w-full rounded-xl border border-stroke px-3 text-base font-bold tracking-[0.3em] outline-none focus:border-caramel"
+              />
+            </label>
+          </fieldset>
+        ))}
+      </div>
+      {error ? <p className="mt-3 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+      <button type="submit" disabled={busy} className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40">
+        {busy ? "儲存中…" : mode === "create" ? "儲存並繼續" : "更新合夥人密碼"}
+      </button>
+      {onLogout ? (
+        <button type="button" onClick={onLogout} className="mt-2 h-11 w-full rounded-xl text-sm font-bold text-muted">
+          登出
+        </button>
+      ) : null}
+    </form>
+  );
 }
