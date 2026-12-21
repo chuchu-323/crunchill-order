@@ -5,6 +5,7 @@ export type StoreStatus = {
   closeReason: string;
   updatedAt: string;
   soldOutItems: string[];
+  itemNotes: Record<string, string>;
 };
 
 export type AuditEntry = {
@@ -25,6 +26,7 @@ export function readStatus(payload: unknown): StatusSnapshot {
     closeReason: asString(record.closeReason),
     updatedAt: asString(record.updatedAt),
     soldOutItems: asStringList(record.soldOutItems),
+    itemNotes: asNotes(record.itemNotes),
     isBanned: record.isBanned === true,
   };
 }
@@ -43,6 +45,7 @@ export function readAdminPayload(payload: unknown): {
       closeReason: store.closeReason,
       updatedAt: store.updatedAt,
       soldOutItems: store.soldOutItems,
+      itemNotes: store.itemNotes,
     },
     orders: asList(record.orders).map(readOrder).filter((order) => order.id.length > 0),
     strikes: asList(record.strikes).map(readStrike).filter((strike) => strike.value.length > 0 && strike.count > 0),
@@ -114,6 +117,18 @@ function normalizeStatus(status: string): string {
   if (status === "已完成" || status === "已棄單" || status === "待取餐") return status;
   if (status === "正常" || status.length === 0) return "待取餐";
   return status;
+}
+
+function asNotes(value: unknown): Record<string, string> {
+  const record = asRecord(value);
+  const notes: Record<string, string> = {};
+  for (const [name, note] of Object.entries(record)) {
+    const label = name.trim();
+    const text = typeof note === "string" ? note.trim().slice(0, 80) : "";
+    if (!label || !text) continue;
+    notes[label] = text;
+  }
+  return notes;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

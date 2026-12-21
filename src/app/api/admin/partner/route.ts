@@ -1,7 +1,7 @@
 import { connection } from "next/server";
 import { clearPartnerCookie, isAdminAuthenticated, readPartnerId, setPartnerCookie } from "@/lib/admin-auth";
 import { callGas, gasConfigured } from "@/lib/gas";
-import { buildPartnerSave, isConfigured, isPartnerId, loadPartnerDirectory, replaceOwnPin, verifyPin } from "@/lib/partners";
+import { buildPartnerSave, isConfigured, isPartnerId, loadPartnerDirectory, replaceOwnPin, staffPinMatches, verifyPin } from "@/lib/partners";
 import { requireActor } from "@/lib/partner-gate";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -21,14 +21,19 @@ export async function GET() {
     }
     const configured = isConfigured(directory.partners);
     const id = await readPartnerId();
-    const actor = configured && id ? directory.partners.find((partner) => partner.id === id) : undefined;
+    const partner = configured && id ? directory.partners.find((item) => item.id === id) : undefined;
+    const actor = configured && id === "staff"
+      ? { id: "staff", name: "STAFF", role: "staff" }
+      : partner
+        ? { id: partner.id, name: partner.name, role: "partner" }
+        : null;
     return Response.json(
       {
         ok: true,
         scriptReady: true,
         configured,
         partners: directory.partners.map(({ id: partnerId, name }) => ({ id: partnerId, name })),
-        actor: actor ? { id: actor.id, name: actor.name } : null,
+        actor,
       },
       { headers: NO_STORE },
     );
@@ -59,6 +64,7 @@ export async function POST(request: Request) {
 
   try {
     if (action === "unlock") return await unlock(body);
+    if (action === "unlock_staff") return await unlockStaff(body);
     if (action === "save") return await save(body);
     if (action === "change_pin") return await changePin(body);
   } catch {
@@ -85,7 +91,21 @@ async function unlock(body: Record<string, unknown>) {
   } catch {
     // The partner is already signed in. A missed log line should not block the door.
   }
-  return Response.json({ ok: true, actor: { id: partner.id, name: partner.name } });
+  return Response.json({ ok: true, actor: { id: partner.id, name: partner.name, role: "partner" } });
+}
+
+async function unlockStaff(body: Record<string, unknown>) {
+  const pin = typeof body.pin === "string" ? body.pin : "";
+  if (!/^\d{4}$/.test(pin) || !staffPinMatches(pin)) {
+    return Response.json({ ok: false, error: "INVALID_PIN" }, { status: 401 });
+  }
+  await setPartnerCookie("staff");
+  try {
+    await callGas({ action: "append_audit", actor: "STAFF", label: "登入後台", summary: "值班人員進入" });
+  } catch {
+    // Staff is already signed in. A missed log line should not block the door.
+  }
+  return Response.json({ ok: true, actor: { id: "staff", name: "STAFF", role: "staff" } });
 }
 
 async function save(body: Record<string, unknown>) {
@@ -93,6 +113,7 @@ async function save(body: Record<string, unknown>) {
   if (!directory.ready) return Response.json({ ok: false, error: "SCRIPT_OUTDATED" }, { status: 409 });
   const actor = await requireActor();
   if (!actor.ok) return Response.json({ ok: false, error: actor.error }, { status: actor.status });
+  if (actor.role === "staff") return Response.json({ ok: false, error: "STAFF_FORBIDDEN" }, { status: 403 });
   if (isConfigured(directory.partners) && !actor.name) {
     return Response.json({ ok: false, error: "PARTNER_REQUIRED" }, { status: 401 });
   }
@@ -114,7 +135,7 @@ async function changePin(body: Record<string, unknown>) {
   const directory = await loadPartnerDirectory();
   if (!directory.ready) return Response.json({ ok: false, error: "SCRIPT_OUTDATED" }, { status: 409 });
   const actor = await requireActor();
-  if (!actor.ok || !actor.name) return Response.json({ ok: false, error: "PARTNER_REQUIRED" }, { status: 401 });
+  if (!actor.ok || !actor.name || actor.role === "staff") return Response.json({ ok: false, error: "PARTNER_REQUIRED" }, { status: 401 });
   const id = await readPartnerId();
   if (!id || !isPartnerId(id)) return Response.json({ ok: false, error: "PARTNER_REQUIRED" }, { status: 401 });
   const built = replaceOwnPin(directory.partners, id, pin);

@@ -59,6 +59,8 @@ function handle_(body) {
   if (action === "create_order") return createOrder_(body);
   if (action === "set_store_status") return setStoreStatus_(body);
   if (action === "set_sold_out") return setSoldOut_(body);
+  if (action === "set_item_notes") return setItemNotes_(body);
+  if (action === "update_order") return updateOrder_(body);
   if (action === "mark_noshow") return markNoshow_(body);
   if (action === "mark_complete") return markComplete_(body);
   if (action === "delete_order") return deleteOrder_(body);
@@ -78,6 +80,7 @@ function checkStatus_(body) {
     closeReason: store.closeReason,
     updatedAt: store.updatedAt,
     soldOutItems: store.soldOutItems,
+    itemNotes: store.itemNotes,
     isBanned: isBanned_(text_(body.userId), digits_(body.phone)),
   };
 }
@@ -167,6 +170,40 @@ function deleteOrder_(body) {
   return { ok: true };
 }
 
+function updateOrder_(body) {
+  var found = findOrder_(text_(body.orderId), text_(body.createdAt));
+  if (!found) return { ok: false, error: "ORDER_NOT_FOUND" };
+  var status = orderStatus_(found.values[COL_STATUS]);
+  if (status === "已棄單") return { ok: false, error: "ORDER_CLOSED" };
+  var summary = text_(body.itemSummary).slice(0, 500);
+  if (!summary) return { ok: false, error: "BAD_REQUEST" };
+  var amount = money_(body.total);
+  found.sheet.getRange(found.rowNumber, COL_ITEMS + 1).setValue(summary);
+  found.sheet.getRange(found.rowNumber, COL_TOTAL + 1).setNumberFormat("0").setValue(amount);
+  found.sheet.getRange(found.rowNumber, COL_STATUS + 1).setValue("已完成");
+  record_(body.actor, "已取餐並改單", text_(body.orderId) + " NT$" + amount);
+  return { ok: true };
+}
+
+function setItemNotes_(body) {
+  var notes = body.notes;
+  if (typeof notes !== "object" || notes === null || Array.isArray(notes)) return { ok: false, error: "BAD_REQUEST" };
+  var clean = {};
+  var count = 0;
+  for (var name in notes) {
+    if (!Object.prototype.hasOwnProperty.call(notes, name)) continue;
+    var label = text_(name).slice(0, 40);
+    var note = text_(notes[name]).slice(0, 80);
+    if (!label || !note) continue;
+    clean[label] = note;
+    count += 1;
+    if (count >= 200) break;
+  }
+  writeStoreValue_("itemNotes", JSON.stringify(clean));
+  record_(body.actor, "商品說明", "更新 " + count + " 項");
+  return { ok: true, itemNotes: clean };
+}
+
 function markComplete_(body) {
   var found = findOrder_(text_(body.orderId), text_(body.createdAt));
   if (!found) return { ok: false, error: "ORDER_NOT_FOUND" };
@@ -249,11 +286,18 @@ function readStore_() {
   } catch (parseError) {
     soldOut = [];
   }
+  var itemNotes = {};
+  try {
+    itemNotes = JSON.parse(values.itemNotes || "{}");
+  } catch (noteError) {
+    itemNotes = {};
+  }
   return {
     isOpen: values.isOpen !== "false",
     closeReason: values.closeReason || "",
     updatedAt: values.updatedAt || "",
     soldOutItems: stringList_(soldOut),
+    itemNotes: itemNotes,
   };
 }
 

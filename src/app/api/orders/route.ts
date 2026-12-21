@@ -1,3 +1,5 @@
+import { orderingWindow } from "@/lib/business-hours";
+import { readBusinessHours } from "@/lib/hours-store";
 import { callGas, gasConfigured } from "@/lib/gas";
 import { formatItemDetail, orderAmount } from "@/lib/order";
 import { readOrderError } from "@/lib/shop-records";
@@ -23,6 +25,10 @@ export async function POST(request: Request) {
   const pickupLabel = clip(body.pickupLabel, 40);
   if (!name || !/^09\d{8}$/.test(phone) || itemNames.length === 0) {
     return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
+  }
+  const hours = await readBusinessHours();
+  if (!orderingWindow(new Date(), hours).open) {
+    return Response.json({ ok: false, error: "STORE_CLOSED", closeReason: "線上點餐已截止" }, { status: 409 });
   }
 
   try {

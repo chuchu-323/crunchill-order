@@ -23,12 +23,22 @@ import { StoreNotices } from "@/components/store-notices";
 type MenuBoardProps = {
   lines: readonly CartLine[];
   soldOut: ReadonlySet<string>;
+  notes?: Readonly<Record<string, string>>;
+  browseOnly?: boolean;
   onChangeSimple: (item: CatalogSimple, delta: number) => void;
   onSelectZoneA: (item: ZoneAItem) => void;
   onSelectCombo: (combo: ComboDef) => void;
 };
 
-export function MenuBoard({ lines, soldOut, onChangeSimple, onSelectZoneA, onSelectCombo }: MenuBoardProps) {
+export function MenuBoard({
+  lines,
+  soldOut,
+  notes = {},
+  browseOnly = false,
+  onChangeSimple,
+  onSelectZoneA,
+  onSelectCombo,
+}: MenuBoardProps) {
   const [openId, setOpenId] = useState<string | null>(null);
 
   function toggle(id: string) {
@@ -45,7 +55,8 @@ export function MenuBoard({ lines, soldOut, onChangeSimple, onSelectZoneA, onSel
           <ul>
             <ItemRow
               name={CUTLET.name}
-              detail={CUTLET.blurb}
+              detail={notes[CUTLET.name] || CUTLET.blurb}
+              browseOnly={browseOnly}
               priceLabel={`NT$ ${CUTLET.price}`}
               quantity={simpleQuantity(lines, "cutlet", CUTLET.id)}
               actionLabel="加入"
@@ -77,10 +88,11 @@ export function MenuBoard({ lines, soldOut, onChangeSimple, onSelectZoneA, onSel
                       </h3>
                       <p className="shrink-0 text-sm font-bold tabular-nums text-caramel">NT$ {item.price}</p>
                     </div>
+                    {notes[item.name] ? <p className="mt-0.5 text-xs leading-4 text-muted">{notes[item.name]}</p> : null}
                     {unavailable ? <p className="text-xs font-bold text-[#9F2D12]">今日已售完</p> : null}
                     {count > 0 ? <p className="text-xs font-semibold text-caramel">已選 {count}</p> : null}
                   </div>
-                  <SmallButton disabled={unavailable} onClick={() => onSelectZoneA(item)}>
+                  <SmallButton disabled={unavailable || browseOnly} onClick={() => onSelectZoneA(item)}>
                     {unavailable ? "售完" : "選沾醬"}
                   </SmallButton>
                 </li>
@@ -96,6 +108,8 @@ export function MenuBoard({ lines, soldOut, onChangeSimple, onSelectZoneA, onSel
                 key={item.id}
                 name={item.name}
                 markId={item.id}
+                detail={notes[item.name]}
+                browseOnly={browseOnly}
                 priceLabel={`NT$ ${item.price}`}
                 quantity={simpleQuantity(lines, "zone-b", item.id)}
                 actionLabel="加入"
@@ -119,6 +133,8 @@ export function MenuBoard({ lines, soldOut, onChangeSimple, onSelectZoneA, onSel
               <ItemRow
                 key={item.id}
                 name={item.name}
+                detail={notes[item.name]}
+                browseOnly={browseOnly}
                 priceLabel={`$80｜加購 $65`}
                 quantity={simpleQuantity(lines, "zone-c", item.id)}
                 actionLabel="加入"
@@ -136,6 +152,8 @@ export function MenuBoard({ lines, soldOut, onChangeSimple, onSelectZoneA, onSel
               <ItemRow
                 key={item.id}
                 name={item.name}
+                detail={notes[item.name]}
+                browseOnly={browseOnly}
                 priceLabel={`NT$ ${item.price}`}
                 quantity={simpleQuantity(lines, "drink", item.id)}
                 actionLabel="加入"
@@ -168,11 +186,12 @@ export function MenuBoard({ lines, soldOut, onChangeSimple, onSelectZoneA, onSel
                         <h3 className="text-sm font-bold leading-5 text-ink">{combo.name}</h3>
                         <p className="shrink-0 text-sm font-bold tabular-nums text-caramel">NT$ {combo.price}</p>
                       </div>
+                      {notes[combo.name] ? <p className="mt-0.5 text-xs leading-4 text-muted">{notes[combo.name]}</p> : null}
                       {count > 0 ? <p className="text-xs font-semibold text-caramel">已選 {count}</p> : null}
                       {soldOutCombo ? <p className="text-xs font-bold text-[#9F2D12]">今日已售完</p> : null}
                       {partial ? <p className="text-xs font-bold text-[#9F2D12]">部分配料已售完</p> : null}
                     </div>
-                    <SmallButton disabled={blocked} onClick={() => onSelectCombo(combo)}>
+                    <SmallButton disabled={blocked || browseOnly} onClick={() => onSelectCombo(combo)}>
                       {blocked ? "售完" : "選擇"}
                     </SmallButton>
                   </div>
@@ -194,6 +213,8 @@ export function MenuBoard({ lines, soldOut, onChangeSimple, onSelectZoneA, onSel
                 key={item.id}
                 name={item.name}
                 markId={item.id}
+                detail={notes[item.name]}
+                browseOnly={browseOnly}
                 priceLabel={`NT$ ${item.price}`}
                 quantity={simpleQuantity(lines, "sauce", item.id)}
                 actionLabel="加購"
@@ -256,6 +277,7 @@ function ItemRow({
   quantity,
   actionLabel,
   soldOut,
+  browseOnly = false,
   onAdd,
   onDelta,
 }: {
@@ -266,6 +288,7 @@ function ItemRow({
   quantity: number;
   actionLabel: string;
   soldOut: boolean;
+  browseOnly?: boolean;
   onAdd: () => void;
   onDelta: (delta: number) => void;
 }) {
@@ -282,7 +305,7 @@ function ItemRow({
         {detail ? <p className="mt-0.5 text-xs leading-4 text-muted">{detail}</p> : null}
         {soldOut ? <p className="text-xs font-bold text-[#9F2D12]">今日已售完</p> : null}
       </div>
-      <QuantityAction quantity={quantity} actionLabel={actionLabel} soldOut={soldOut} onAdd={onAdd} onDelta={onDelta} />
+      <QuantityAction quantity={quantity} actionLabel={actionLabel} soldOut={soldOut} browseOnly={browseOnly} onAdd={onAdd} onDelta={onDelta} />
     </li>
   );
 }
@@ -291,15 +314,18 @@ function QuantityAction({
   quantity,
   actionLabel,
   soldOut,
+  browseOnly,
   onAdd,
   onDelta,
 }: {
   quantity: number;
   actionLabel: string;
   soldOut: boolean;
+  browseOnly: boolean;
   onAdd: () => void;
   onDelta: (delta: number) => void;
 }) {
+  if (browseOnly && quantity === 0) return null;
   if (soldOut && quantity === 0) {
     return (
       <button type="button" disabled className="h-8 shrink-0 rounded-full bg-[#D6D3D1] px-3 text-xs font-bold text-[#78716C]">
@@ -313,7 +339,7 @@ function QuantityAction({
         compact
         quantity={quantity}
         min={0}
-        max={soldOut ? quantity : 99}
+        max={soldOut || browseOnly ? quantity : 99}
         onDecrease={() => onDelta(-1)}
         onIncrease={() => onDelta(1)}
       />

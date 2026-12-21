@@ -8,6 +8,7 @@ import { closeLiffWindow, deliverOrder, startLiff } from "@/lib/liff";
 import {
   DEFAULT_HOURS,
   hoursFromResponse,
+  orderingWindow,
   pickupPlan,
   taipeiDateLabel,
   type BusinessHours,
@@ -81,6 +82,9 @@ export function OrderApp() {
   const [access, setAccess] = useState<ShopAccess>("checking");
   const [closeReason, setCloseReason] = useState("");
   const [soldOutNames, setSoldOutNames] = useState<string[]>([]);
+  const [itemNotes, setItemNotes] = useState<Record<string, string>>({});
+  const [storeOpen, setStoreOpen] = useState(true);
+  const [clock, setClock] = useState<number | null>(null);
   const [soldOutAlert, setSoldOutAlert] = useState<string[] | null>(null);
   const nameEdited = useRef(false);
   const pickupDayRef = useRef<PickupDay>("today");
@@ -132,13 +136,15 @@ export function OrderApp() {
           isOpen?: boolean;
           closeReason?: string;
           soldOutItems?: string[];
+          itemNotes?: Record<string, string>;
           isBanned?: boolean;
         };
         if (!active) return;
         setSoldOutNames(Array.isArray(payload.soldOutItems) ? payload.soldOutItems : []);
+        setItemNotes(payload.itemNotes && typeof payload.itemNotes === "object" ? payload.itemNotes : {});
         setCloseReason(typeof payload.closeReason === "string" ? payload.closeReason : "");
+        setStoreOpen(payload.isOpen !== false);
         if (payload.isBanned) setAccess("banned");
-        else if (payload.isOpen === false) setAccess("closed");
         else setAccess("open");
       } catch {
         if (active) setAccess("open");
@@ -167,6 +173,12 @@ export function OrderApp() {
   }, []);
 
   useEffect(() => {
+    setClock(Date.now());
+    const timer = window.setInterval(() => setClock(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 1600);
     return () => window.clearTimeout(timer);
@@ -175,6 +187,13 @@ export function OrderApp() {
   const count = orderCount(lines);
   const total = orderTotal(lines);
   const sheetOpen = zoneAItem !== null || comboItem !== null;
+  const windowState = clock === null ? { open: true, notice: "" } : orderingWindow(new Date(clock), hours);
+  const browseOnly = access === "open" && clock !== null && (!storeOpen || !windowState.open);
+  const browseNotice = !storeOpen
+    ? closeReason
+      ? `目前門市休息中・${closeReason}。菜單僅供瀏覽。`
+      : "目前門市休息中，菜單僅供瀏覽。"
+    : windowState.notice;
 
   function clearFailure(field?: keyof CheckoutErrors) {
     setFailedText(null);
@@ -236,6 +255,10 @@ export function OrderApp() {
   async function submitOrder() {
     const nextErrors = validateCheckout({ name, phone, pickup, slots, items: lines });
     setErrors(nextErrors);
+    if (browseOnly) {
+      setSubmitError(browseNotice || "目前無法線上點餐。");
+      return;
+    }
     if (hasCheckoutErrors(nextErrors)) return;
 
     const now = new Date();
@@ -346,9 +369,15 @@ export function OrderApp() {
                 {access === "checking" ? "正在確認門市狀態…" : ""}
               </p>
             ) : (
+            <>
+            {browseOnly ? (
+              <p className="mt-4 rounded-2xl bg-[#FFF4EC] px-4 py-3 text-sm font-bold leading-6 text-caramel">{browseNotice}</p>
+            ) : null}
             <MenuBoard
               lines={lines}
               soldOut={soldOut}
+              notes={itemNotes}
+              browseOnly={browseOnly}
               onChangeSimple={(item, delta) => {
                 if (delta > 0 && soldOut.has(item.name)) return;
                 setLines((current) => addSimpleItem(current, item, delta));
@@ -367,6 +396,7 @@ export function OrderApp() {
                 setComboItem(combo);
               }}
             />
+            </>
           )}
         </main>
       </div>
@@ -379,7 +409,7 @@ export function OrderApp() {
         </div>
       ) : null}
 
-      {access === "closed" || access === "banned" ? <ShopGate mode={access} closeReason={closeReason} /> : null}
+      {access === "banned" ? <ShopGate mode="banned" closeReason={closeReason} /> : null}
 
       {soldOutAlert ? (
         <div className="fixed inset-0 z-[70] flex items-end justify-center bg-ink/45 px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
@@ -399,7 +429,7 @@ export function OrderApp() {
         </div>
       ) : null}
 
-      {count > 0 && access === "open" && !completed && !cartOpen && !sheetOpen ? (
+      {count > 0 && access === "open" && !browseOnly && !completed && !cartOpen && !sheetOpen ? (
         <div className="fixed inset-x-0 bottom-0 z-40">
           <div className="mx-auto max-w-lg bg-paper/95 px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-sm">
             <button

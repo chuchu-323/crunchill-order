@@ -18,7 +18,7 @@ import type { AuditEntry, StoreStatus } from "@/lib/shop-records";
 
 const CLOSE_REASONS = ["今日已打烊休息", "換油整理中", "今日鮮雞已售完，提早打烊"] as const;
 
-type PartnerPublic = { id: string; name: string };
+type PartnerPublic = { id: string; name: string; role?: "partner" | "staff" };
 
 type SessionState = {
   scriptReady: boolean;
@@ -38,7 +38,7 @@ type DashboardData = {
 const EMPTY_SESSION: SessionState = { scriptReady: false, configured: false, partners: [], actor: null };
 
 export function AdminApp() {
-  const [phase, setPhase] = useState<"loading" | "login" | "setup" | "pin" | "ready">("loading");
+  const [phase, setPhase] = useState<"loading" | "login" | "setup" | "pin" | "staff" | "ready">("loading");
   const [data, setData] = useState<DashboardData | null>(null);
   const [session, setSession] = useState<SessionState>(EMPTY_SESSION);
   const [loadError, setLoadError] = useState("");
@@ -46,10 +46,14 @@ export function AdminApp() {
   const [revision, setRevision] = useState(0);
   const loadRef = useRef<(mode?: "initial" | "refresh") => Promise<void>>(async () => {});
   const busyRef = useRef(false);
+  const reloadAgainRef = useRef(false);
   const trustActorRef = useRef<PartnerPublic | null>(null);
 
   async function load(mode: "initial" | "refresh" = "refresh") {
-    if (busyRef.current) return;
+    if (busyRef.current) {
+      reloadAgainRef.current = true;
+      return;
+    }
     busyRef.current = true;
     if (mode === "initial") setPhase("loading");
     else setRefreshing(true);
@@ -108,6 +112,10 @@ export function AdminApp() {
     } finally {
       busyRef.current = false;
       setRefreshing(false);
+      if (reloadAgainRef.current) {
+        reloadAgainRef.current = false;
+        void load("refresh");
+      }
     }
   }
 
@@ -175,7 +183,14 @@ export function AdminApp() {
   if (phase === "pin") {
     return (
       <Shell>
-        <PinCard partners={session.partners} onDone={enterWith} onLogout={() => void logout()} />
+        <PinCard partners={session.partners} onDone={enterWith} onStaff={() => setPhase("staff")} onLogout={() => void logout()} />
+      </Shell>
+    );
+  }
+  if (phase === "staff") {
+    return (
+      <Shell>
+        <StaffCard onDone={enterWith} onBack={() => setPhase(session.actor ? "ready" : "pin")} onLogout={() => void logout()} />
       </Shell>
     );
   }
@@ -204,6 +219,11 @@ export function AdminApp() {
               切換合夥人
             </button>
           ) : null}
+          {session.scriptReady && session.configured ? (
+            <button type="button" onClick={() => setPhase("staff")} className="h-11 rounded-xl border border-stroke bg-white px-4 text-sm font-bold text-ink">
+              值班登入
+            </button>
+          ) : null}
           <button type="button" onClick={() => void logout()} className="h-11 rounded-xl border border-stroke bg-white px-4 text-sm font-bold text-ink">
             登出
           </button>
@@ -216,10 +236,33 @@ export function AdminApp() {
         </p>
       ) : null}
       <div className="space-y-3 pb-16">
-        <Fold title="門市營運時間" meta="最早 14:15">
-          <HoursPanel revision={revision} />
-        </Fold>
-        {data ? <Dashboard data={data} session={session} onReload={() => load("refresh")} /> : null}
+        {session.actor?.role === "staff" ? null : (
+          <Fold title="門市營運時間" meta="每天可改最早與最晚">
+            <HoursPanel revision={revision} />
+          </Fold>
+        )}
+        {data ? (
+          <Dashboard
+            data={data}
+            session={session}
+            onReload={() => load("refresh")}
+            onPatchOrder={(orderId, createdAt, patch) => {
+              setData((current) =>
+                current
+                  ? {
+                      ...current,
+                      orders: current.orders.map((order) =>
+                        order.id === orderId && order.createdAt === createdAt ? { ...order, ...patch } : order,
+                      ),
+                    }
+                  : current,
+              );
+            }}
+            onPatchStore={(patch) => {
+              setData((current) => (current ? { ...current, store: { ...current.store, ...patch } } : current));
+            }}
+          />
+        ) : null}
       </div>
     </Shell>
   );
@@ -275,34 +318,51 @@ function HoursPanel({ revision }: { revision: number }) {
 
   return (
     <div>
-      <p className="text-sm leading-6 text-muted">最早可取餐 14:15。公休當天沒有時段。預設週一公休，其餘開到 21:45。</p>
+      <p className="text-sm leading-6 text-muted">每天可改最早與最晚取餐。預設最早 14:15、最晚 21:45，線上點餐在最晚取餐前 30 分鐘截止。公休當天沒有時段。預設週一公休。</p>
       {hours ? (
         <div className="mt-3 space-y-2">
           {WEEKDAY_ORDER.map((key) => {
             const day = hours[key];
             return (
-              <div key={key} className="flex items-center gap-2">
-                <span className="w-10 shrink-0 text-sm font-bold text-ink">{WEEKDAY_LABEL[key]}</span>
-                <button
-                  type="button"
-                  onClick={() => updateDay(key, { closed: !day.closed })}
-                  className={`h-10 shrink-0 rounded-xl px-3 text-sm font-bold ${day.closed ? "bg-ink text-white" : "border border-stroke bg-white text-ink"}`}
-                >
-                  {day.closed ? "公休" : "營業"}
-                </button>
-                <select
-                  aria-label={`${WEEKDAY_LABEL[key]}最晚取餐`}
-                  value={day.close}
-                  disabled={day.closed}
-                  onChange={(event) => updateDay(key, { close: event.target.value })}
-                  className="h-10 min-w-0 flex-1 rounded-xl border border-stroke bg-white px-3 text-sm font-bold text-ink disabled:bg-[#FFF4EC] disabled:text-muted"
-                >
-                  {choices.map((choice) => (
-                    <option key={choice.value} value={choice.value}>
-                      最晚 {choice.label}
-                    </option>
-                  ))}
-                </select>
+              <div key={key} className="rounded-2xl border border-stroke px-3 py-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-10 shrink-0 text-sm font-bold text-ink">{WEEKDAY_LABEL[key]}</span>
+                  <button
+                    type="button"
+                    onClick={() => updateDay(key, { closed: !day.closed })}
+                    className={`h-10 shrink-0 rounded-xl px-3 text-sm font-bold ${day.closed ? "bg-ink text-white" : "border border-stroke bg-white text-ink"}`}
+                  >
+                    {day.closed ? "公休" : "營業"}
+                  </button>
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <select
+                    aria-label={`${WEEKDAY_LABEL[key]}最早取餐`}
+                    value={day.open}
+                    disabled={day.closed}
+                    onChange={(event) => updateDay(key, { open: event.target.value })}
+                    className="h-10 min-w-0 rounded-xl border border-stroke bg-white px-2 text-sm font-bold text-ink disabled:bg-[#FFF4EC] disabled:text-muted"
+                  >
+                    {choices.map((choice) => (
+                      <option key={`open-${choice.value}`} value={choice.value}>
+                        最早 {choice.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label={`${WEEKDAY_LABEL[key]}最晚取餐`}
+                    value={day.close}
+                    disabled={day.closed}
+                    onChange={(event) => updateDay(key, { close: event.target.value })}
+                    className="h-10 min-w-0 rounded-xl border border-stroke bg-white px-2 text-sm font-bold text-ink disabled:bg-[#FFF4EC] disabled:text-muted"
+                  >
+                    {choices.map((choice) => (
+                      <option key={`close-${choice.value}`} value={choice.value}>
+                        最晚 {choice.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             );
           })}
@@ -328,11 +388,16 @@ function Dashboard({
   data,
   session,
   onReload,
+  onPatchOrder,
+  onPatchStore,
 }: {
   data: DashboardData;
   session: SessionState;
   onReload: () => Promise<void>;
+  onPatchOrder: (orderId: string, createdAt: string, patch: Partial<StoredOrder>) => void;
+  onPatchStore: (patch: Partial<StoreStatus>) => void;
 }) {
+  const staff = session.actor?.role === "staff";
   const marks = useMemo(() => regularMarks(data.orders, data.strikes), [data.orders, data.strikes]);
   const pending = data.orders.filter((order) => order.status !== "已棄單" && order.status !== "已完成" && order.status !== "已取餐");
   const dropped = data.orders.filter((order) => order.status === "已棄單");
@@ -342,45 +407,66 @@ function Dashboard({
   return (
     <>
       <Fold title="營業狀態" meta={data.store.isOpen ? "營業中" : "休息中"}>
-        <StoreConsole store={data.store} onReload={onReload} />
+        <StoreConsole store={data.store} onReload={onReload} onPatchStore={onPatchStore} />
       </Fold>
       <Fold title="訂單列表" meta={pending.length > 0 ? `${pending.length} 筆未標記` : "沒有未標記"} nudge={pending.length}>
         <OrderList
           orders={pending}
           marks={marks}
           onReload={onReload}
+          onPatchOrder={onPatchOrder}
           showActions
+          allowNoshow={!staff}
+          allowEdit={!staff}
           empty="沒有未標記的訂單。"
           hint="同一位客人，本週超過 4 次且沒有棄單，或本月滿 15 次，會標成常客。"
         />
       </Fold>
       <Fold title="商品列表" meta={soldOut > 0 ? `${soldOut} 項售完` : "供應中"}>
-        <InventoryPanel soldOutItems={data.store.soldOutItems} onReload={onReload} />
+        <InventoryPanel soldOutItems={data.store.soldOutItems} itemNotes={data.store.itemNotes} allowNotes={!staff} onReload={onReload} />
       </Fold>
+      {staff ? null : (
       <Fold title="棄單列表" meta={dropped.length > 0 ? `${dropped.length} 筆` : "沒有棄單"}>
         <OrderList
           orders={dropped}
           marks={marks}
           onReload={onReload}
+          onPatchOrder={onPatchOrder}
           showActions={false}
           allowDelete
           empty="沒有棄單。"
           hint="這裡是訂單明細裡的已棄單紀錄。刪掉只會移除這一筆，不會再改黑名單次數。"
         />
       </Fold>
+      )}
       <Fold title="已取餐列表" meta={pickedUp.length > 0 ? `${pickedUp.length} 筆` : "還沒有"}>
-        <OrderList orders={pickedUp} marks={marks} onReload={onReload} showActions={false} empty="還沒有已取餐的訂單。" />
+        <OrderList
+          orders={pickedUp}
+          marks={marks}
+          onReload={onReload}
+          onPatchOrder={onPatchOrder}
+          showActions={false}
+          allowEdit={!staff}
+          empty="還沒有已取餐的訂單。"
+          hint={staff ? "值班人員可以查看已取餐訂單。" : "現場餐點和訂單不同時，可在這裡改餐點明細和總金額。"}
+        />
       </Fold>
+      {staff ? null : (
       <Fold title="黑名單" meta={data.strikes.length > 0 ? "有紀錄" : "沒有"}>
         <Blacklist orders={data.orders} strikes={data.strikes} onReload={onReload} />
       </Fold>
+      )}
+      {staff ? null : (
       <Fold title="營收報表" meta={`本月 ${data.report.month.orders} 單`}>
         <ReportPanel report={data.report} />
       </Fold>
+      )}
+      {staff ? null : (
       <Fold title="操作紀錄" meta={data.audits[0] ? data.audits[0].actor : "還沒有"}>
         <AuditList audits={data.audits} />
       </Fold>
-      {session.actor ? (
+      )}
+      {session.actor && !staff ? (
         <Fold title="我的四位數密碼" meta={session.actor.name}>
           <OwnPinForm name={session.actor.name} />
         </Fold>
@@ -389,8 +475,16 @@ function Dashboard({
   );
 }
 
-function StoreConsole({ store, onReload }: { store: StoreStatus; onReload: () => Promise<void> }) {
-  const [reason, setReason] = useState(store.closeReason);
+function StoreConsole({
+  store,
+  onReload,
+  onPatchStore,
+}: {
+  store: StoreStatus;
+  onReload: () => Promise<void>;
+  onPatchStore: (patch: Partial<StoreStatus>) => void;
+}) {
+  const [reason, setReason] = useState(store.closeReason || CLOSE_REASONS[0]);
   const [custom, setCustom] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -399,6 +493,8 @@ function StoreConsole({ store, onReload }: { store: StoreStatus; onReload: () =>
   async function toggle(isOpen: boolean) {
     setBusy(true);
     setError("");
+    const previous = { isOpen: store.isOpen, closeReason: store.closeReason };
+    onPatchStore({ isOpen, closeReason: isOpen ? "" : nextReason });
     const response = await fetch("/api/admin/action", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -407,10 +503,11 @@ function StoreConsole({ store, onReload }: { store: StoreStatus; onReload: () =>
     setBusy(false);
     const problem = await actionError(response, "狀態沒有切換，請再試一次。");
     if (problem) {
+      onPatchStore(previous);
       setError(problem);
       return;
     }
-    await onReload();
+    void onReload();
   }
 
   return (
@@ -474,15 +571,32 @@ function StoreConsole({ store, onReload }: { store: StoreStatus; onReload: () =>
   );
 }
 
-function InventoryPanel({ soldOutItems, onReload }: { soldOutItems: string[]; onReload: () => Promise<void> }) {
+function InventoryPanel({
+  soldOutItems,
+  itemNotes,
+  allowNotes,
+  onReload,
+}: {
+  soldOutItems: string[];
+  itemNotes: Record<string, string>;
+  allowNotes: boolean;
+  onReload: () => Promise<void>;
+}) {
   const [draft, setDraft] = useState<string[]>(soldOutItems);
+  const [notes, setNotes] = useState<Record<string, string>>(itemNotes);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [noteMessage, setNoteMessage] = useState("");
   const savedKey = soldOutItems.join("\n");
+  const notesKey = JSON.stringify(itemNotes);
   useEffect(() => {
     setDraft(soldOutItems);
   }, [savedKey, soldOutItems]);
+  useEffect(() => {
+    setNotes(itemNotes);
+  }, [notesKey, itemNotes]);
   const dirty = useMemo(() => draft.join("\n") !== savedKey, [draft, savedKey]);
+  const notesDirty = useMemo(() => JSON.stringify(notes) !== notesKey, [notes, notesKey]);
 
   async function save(names: string[]) {
     setBusy(true);
@@ -539,6 +653,24 @@ function InventoryPanel({ soldOutItems, onReload }: { soldOutItems: string[]; on
                         {sold ? "已售完" : "供應中"}
                       </span>
                     </button>
+                    {allowNotes ? (
+                      <label className="mt-2 block">
+                        <span className="sr-only">{name}商品說明</span>
+                        <input
+                          value={notes[name] ?? ""}
+                          onChange={(event) => {
+                            const value = event.target.value.slice(0, 80);
+                            setNotes((current) => ({ ...current, [name]: value }));
+                            setNoteMessage("");
+                          }}
+                          placeholder="商品說明，會顯示在點餐頁"
+                          className="h-10 w-full rounded-xl border border-stroke bg-white px-3 text-sm text-ink outline-none focus:border-caramel"
+                        />
+                        {notes[name]?.trim() ? <p className="mt-1 text-xs leading-4 text-muted">預覽：{notes[name].trim()}</p> : null}
+                      </label>
+                    ) : notes[name] ? (
+                      <p className="mt-1 text-xs leading-4 text-muted">{notes[name]}</p>
+                    ) : null}
                   </li>
                 );
               })}
@@ -554,9 +686,39 @@ function InventoryPanel({ soldOutItems, onReload }: { soldOutItems: string[]; on
       >
         儲存庫存狀態
       </button>
+      {allowNotes ? (
+        <button
+          type="button"
+          disabled={busy || !notesDirty}
+          onClick={() => void saveNotes()}
+          className="mt-2 h-12 w-full rounded-xl border border-caramel text-sm font-black tracking-wide text-caramel disabled:opacity-40"
+        >
+          儲存商品說明
+        </button>
+      ) : null}
+      {noteMessage ? <p className="mt-2 text-sm font-medium text-[#3F7D4E]">{noteMessage}</p> : null}
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
     </div>
   );
+
+  async function saveNotes() {
+    setBusy(true);
+    setError("");
+    setNoteMessage("");
+    const response = await fetch("/api/admin/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "set_item_notes", notes }),
+    });
+    setBusy(false);
+    const problem = await actionError(response, "商品說明沒有存進去，請再試一次。");
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setNoteMessage("已儲存。客人重新打開點餐頁就會看到新的說明。");
+    await onReload();
+  }
 }
 
 function ReportPanel({ report }: { report: ShopReport }) {
@@ -620,25 +782,34 @@ function OrderList({
   orders,
   marks,
   onReload,
+  onPatchOrder,
   showActions,
   allowDelete = false,
+  allowNoshow = true,
+  allowEdit = false,
   empty,
   hint,
 }: {
   orders: StoredOrder[];
   marks: Map<string, RegularMark>;
   onReload: () => Promise<void>;
+  onPatchOrder: (orderId: string, createdAt: string, patch: Partial<StoredOrder>) => void;
   showActions: boolean;
   allowDelete?: boolean;
+  allowNoshow?: boolean;
+  allowEdit?: boolean;
   empty: string;
   hint?: string;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [editing, setEditing] = useState<StoredOrder | null>(null);
 
   async function update(order: StoredOrder, action: "mark_complete" | "mark_noshow") {
     setError("");
     setBusyId(order.id);
+    const previous = order.status;
+    if (action === "mark_complete") onPatchOrder(order.id, order.createdAt, { status: "已完成" });
     const response = await fetch("/api/admin/action", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -647,10 +818,30 @@ function OrderList({
     setBusyId(null);
     const problem = await actionError(response, action === "mark_complete" ? "沒有標記成已取餐，請再試一次。" : "棄單沒有標記，請再試一次。");
     if (problem) {
+      if (action === "mark_complete") onPatchOrder(order.id, order.createdAt, { status: previous });
       setError(problem);
       return;
     }
-    await onReload();
+    void onReload();
+  }
+
+  async function saveEdit(order: StoredOrder, itemSummary: string, total: number) {
+    setError("");
+    setBusyId(order.id);
+    const response = await fetch("/api/admin/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "update_order", orderId: order.id, createdAt: order.createdAt, itemSummary, total }),
+    });
+    setBusyId(null);
+    const problem = await actionError(response, "訂單沒有改成功，請再試一次。");
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    onPatchOrder(order.id, order.createdAt, { status: "已完成", itemSummary, total });
+    setEditing(null);
+    void onReload();
   }
 
   async function remove(order: StoredOrder) {
@@ -686,7 +877,7 @@ function OrderList({
                 {group.items.map((order) => (
                   <li key={`${order.id}-${order.createdAt}`} className="rounded-2xl border border-stroke px-3 py-3">
                     <OrderFacts order={order} mark={marks.get(orderKey(order))} />
-                    <OrderActions order={order} busyId={busyId} showActions={showActions} onUpdate={update} />
+                    <OrderActions order={order} busyId={busyId} showActions={showActions} allowNoshow={allowNoshow} allowEdit={allowEdit} onUpdate={update} onEdit={setEditing} />
                     {allowDelete ? <DeleteOrderButton order={order} busyId={busyId} onDelete={remove} /> : null}
                   </li>
                 ))}
@@ -700,7 +891,7 @@ function OrderList({
           <table className="w-full min-w-[920px] border-separate border-spacing-0 text-left text-sm">
             <thead>
               <tr className="text-xs text-muted">
-                {(showActions || allowDelete
+                {(showActions || allowDelete || allowEdit
                   ? ["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "狀態", "操作"]
                   : ["訂單編號", "下單時間", "訂購人", "聯絡電話", "取餐時間", "餐點明細", "總金額", "備註", "狀態"]
                 ).map((label) => (
@@ -713,7 +904,7 @@ function OrderList({
             <tbody>
               {groups.flatMap((group) => [
                 <tr key={`day-${group.key}`}>
-                  <td colSpan={showActions || allowDelete ? 10 : 9} className="sticky top-8 z-10 bg-[#FFF4EC] px-2 py-2 text-sm font-black text-ink">
+                  <td colSpan={showActions || allowDelete || allowEdit ? 10 : 9} className="sticky top-8 z-10 bg-[#FFF4EC] px-2 py-2 text-sm font-black text-ink">
                     {dayLabel(group.key)} · {group.items.length} 筆
                   </td>
                 </tr>,
@@ -737,9 +928,9 @@ function OrderList({
                   <td className="border-b border-stroke px-2 py-3">
                     <StatusBadge status={order.status} />
                   </td>
-                  {showActions || allowDelete ? (
+                  {showActions || allowDelete || allowEdit ? (
                     <td className="border-b border-stroke px-2 py-3">
-                      <OrderActions order={order} busyId={busyId} showActions={showActions} onUpdate={update} />
+                      <OrderActions order={order} busyId={busyId} showActions={showActions} allowNoshow={allowNoshow} allowEdit={allowEdit} onUpdate={update} onEdit={setEditing} />
                       {allowDelete ? <DeleteOrderButton order={order} busyId={busyId} onDelete={remove} /> : null}
                     </td>
                   ) : null}
@@ -751,6 +942,60 @@ function OrderList({
         </div>
       ) : null}
       {error ? <p className="mt-2 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+      {editing ? <OrderEditor order={editing} busy={busyId === editing.id} onCancel={() => setEditing(null)} onSave={saveEdit} /> : null}
+    </div>
+  );
+}
+
+function OrderEditor({
+  order,
+  busy,
+  onCancel,
+  onSave,
+}: {
+  order: StoredOrder;
+  busy: boolean;
+  onCancel: () => void;
+  onSave: (order: StoredOrder, itemSummary: string, total: number) => Promise<void>;
+}) {
+  const [summary, setSummary] = useState(order.itemSummary);
+  const [total, setTotal] = useState(String(order.total));
+  const amount = Number(total);
+  return (
+    <div className="fixed inset-0 z-[80] flex items-end justify-center bg-ink/45 px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+      <div role="dialog" aria-modal="true" aria-labelledby="order-edit-title" className="w-full max-w-lg rounded-3xl bg-white px-5 py-5">
+        <h2 id="order-edit-title" className="text-lg font-bold text-ink">已取餐並修改訂單</h2>
+        <p className="mt-1 text-sm text-muted">{order.id} · {order.name || "未填稱呼"}</p>
+        <label className="mt-4 block text-sm font-bold text-ink">
+          餐點明細
+          <textarea
+            value={summary}
+            onChange={(event) => setSummary(event.target.value.slice(0, 500))}
+            rows={5}
+            className="mt-2 w-full rounded-xl border border-stroke px-3 py-2 text-sm font-medium text-ink outline-none focus:border-caramel"
+          />
+        </label>
+        <label className="mt-3 block text-sm font-bold text-ink">
+          總金額
+          <input
+            inputMode="numeric"
+            value={total}
+            onChange={(event) => setTotal(event.target.value.replace(/\D/g, "").slice(0, 6))}
+            className="mt-2 h-12 w-full rounded-xl border border-stroke px-3 text-base font-bold text-ink outline-none focus:border-caramel"
+          />
+        </label>
+        <button
+          type="button"
+          disabled={busy || summary.trim().length === 0 || !Number.isFinite(amount)}
+          onClick={() => void onSave(order, summary.trim(), amount)}
+          className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40"
+        >
+          {busy ? "儲存中…" : "儲存並標成已取餐"}
+        </button>
+        <button type="button" onClick={onCancel} className="mt-2 h-11 w-full rounded-xl text-sm font-bold text-muted">
+          取消
+        </button>
+      </div>
     </div>
   );
 }
@@ -841,22 +1086,27 @@ function OrderActions({
   order,
   busyId,
   showActions,
+  allowNoshow,
+  allowEdit,
   onUpdate,
+  onEdit,
 }: {
   order: StoredOrder;
   busyId: string | null;
   showActions: boolean;
+  allowNoshow: boolean;
+  allowEdit: boolean;
   onUpdate: (order: StoredOrder, action: "mark_complete" | "mark_noshow") => Promise<void>;
+  onEdit: (order: StoredOrder) => void;
 }) {
   const busy = busyId === order.id;
-  if (!showActions) return null;
   if (order.status === "已棄單") return <p className="mt-3 text-xs font-bold text-[#9F2D12] md:mt-0">已計入棄單</p>;
-  if (order.status === "已完成" || order.status === "已取餐") {
-    return <p className="mt-3 text-xs font-bold text-[#3F7D4E] md:mt-0">已取餐</p>;
-  }
+  const picked = order.status === "已完成" || order.status === "已取餐";
+  if (!showActions && !(allowEdit && picked)) return null;
   return (
     <div className="mt-3 flex flex-wrap gap-2 md:mt-0">
-      {order.status === "已完成" || order.status === "已取餐" ? null : (
+      {picked ? <p className="text-xs font-bold text-[#3F7D4E]">已取餐</p> : null}
+      {showActions && !picked ? (
         <button
           type="button"
           disabled={busy}
@@ -865,15 +1115,27 @@ function OrderActions({
         >
           {busy ? "更新中…" : "標記已取餐"}
         </button>
-      )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => void onUpdate(order, "mark_noshow")}
-        className="h-11 rounded-xl border border-[#E7B4A8] px-3 text-xs font-bold text-[#9F2D12] disabled:opacity-60"
-      >
-        標記棄單
-      </button>
+      ) : null}
+      {allowEdit && (showActions || picked) ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onEdit(order)}
+          className="h-11 rounded-xl border border-stroke px-3 text-xs font-bold text-ink disabled:opacity-60"
+        >
+          {picked ? "修改訂單" : "已取餐並改單"}
+        </button>
+      ) : null}
+      {showActions && allowNoshow && !picked ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void onUpdate(order, "mark_noshow")}
+          className="h-11 rounded-xl border border-[#E7B4A8] px-3 text-xs font-bold text-[#9F2D12] disabled:opacity-60"
+        >
+          標記棄單
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -1302,10 +1564,12 @@ function AuditList({ audits }: { audits: AuditEntry[] }) {
 function PinCard({
   partners,
   onDone,
+  onStaff,
   onLogout,
 }: {
   partners: PartnerPublic[];
   onDone: (actor: PartnerPublic) => void;
+  onStaff: () => void;
   onLogout: () => void;
 }) {
   const [partnerId, setPartnerId] = useState(partners[0]?.id ?? "1");
@@ -1374,6 +1638,80 @@ function PinCard({
         className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40"
       >
         {busy ? "確認中…" : "進入後台"}
+      </button>
+      <button type="button" onClick={onLogout} className="mt-2 h-11 w-full rounded-xl text-sm font-bold text-muted">
+        登出
+      </button>
+      <button type="button" onClick={onStaff} className="mt-2 h-11 w-full rounded-xl border border-stroke text-sm font-bold text-ink">
+        值班人員登入
+      </button>
+    </form>
+  );
+}
+
+function StaffCard({
+  onDone,
+  onBack,
+  onLogout,
+}: {
+  onDone: (actor: PartnerPublic) => void;
+  onBack: () => void;
+  onLogout: () => void;
+}) {
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (submitting.current || pin.length !== 4) return;
+    submitting.current = true;
+    setBusy(true);
+    setError("");
+    const response = await fetch("/api/admin/partner", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "unlock_staff", pin }),
+    });
+    if (response.ok) {
+      const payload = (await response.json()) as { actor?: PartnerPublic };
+      if (payload.actor) {
+        onDone(payload.actor);
+        return;
+      }
+    }
+    submitting.current = false;
+    setBusy(false);
+    setError("四位數密碼不正確。");
+  }
+
+  return (
+    <form onSubmit={(event) => void submit(event)} className="mx-auto max-w-sm rounded-3xl border border-[#E7C3B0] bg-white p-5">
+      <h1 className="text-xl font-bold text-ink">值班人員登入</h1>
+      <p className="mt-2 text-sm leading-6 text-muted">STAFF 只能切換供應、營業狀態，以及標記已取餐。不能改密碼，也不能看報表或黑名單。</p>
+      <label className="mt-4 block text-sm font-bold text-ink">
+        四位數密碼
+        <input
+          inputMode="numeric"
+          type="password"
+          autoComplete="off"
+          value={pin}
+          onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 4))}
+          className="mt-2 h-12 w-full rounded-xl border border-stroke px-3 text-center text-lg font-bold tracking-[0.4em] outline-none focus:border-caramel"
+        />
+      </label>
+      {error ? <p className="mt-3 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
+      <button
+        type="submit"
+        disabled={busy || pin.length !== 4}
+        onMouseDown={(event) => event.preventDefault()}
+        className="mt-4 h-12 w-full rounded-xl bg-caramel text-sm font-black tracking-wide text-white disabled:opacity-40"
+      >
+        {busy ? "確認中…" : "進入值班後台"}
+      </button>
+      <button type="button" onClick={onBack} className="mt-2 h-11 w-full rounded-xl text-sm font-bold text-muted">
+        返回
       </button>
       <button type="button" onClick={onLogout} className="mt-2 h-11 w-full rounded-xl text-sm font-bold text-muted">
         登出

@@ -4,7 +4,8 @@ import { callGas, gasConfigured } from "@/lib/gas";
 import { writeBusinessHours } from "@/lib/hours-store";
 import { requireActor } from "@/lib/partner-gate";
 
-const ACTIONS = new Set(["set_store_status", "set_sold_out", "mark_noshow", "mark_complete", "delete_order", "unban_user"]);
+const ACTIONS = new Set(["set_store_status", "set_sold_out", "set_item_notes", "mark_noshow", "mark_complete", "update_order", "delete_order", "unban_user"]);
+const STAFF_ACTIONS = new Set(["set_store_status", "set_sold_out", "mark_complete"]);
 
 export async function POST(request: Request) {
   if (!(await isAdminAuthenticated())) {
@@ -23,6 +24,9 @@ export async function POST(request: Request) {
   if (!actor.ok) return Response.json({ ok: false, error: actor.error }, { status: actor.status });
 
   const action = typeof body.action === "string" ? body.action : "";
+  if (actor.role === "staff" && !STAFF_ACTIONS.has(action)) {
+    return Response.json({ ok: false, error: "STAFF_FORBIDDEN" }, { status: 403 });
+  }
   if (action === "set_business_hours") {
     const hours = hoursFromPayload(body.hours);
     if (!hours) return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
@@ -94,6 +98,18 @@ function sanitize(action: string, body: Record<string, unknown>, actor: string):
     const soldOutItems = [...new Set(names.filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean))].slice(0, 200);
     return { action, soldOutItems, actor };
   }
+  if (action === "set_item_notes") {
+    const notes = cleanNotes(body.notes);
+    return { action, notes, actor };
+  }
+  if (action === "update_order") {
+    const orderId = typeof body.orderId === "string" ? body.orderId.trim().slice(0, 80) : "";
+    const createdAt = typeof body.createdAt === "string" ? body.createdAt.trim().slice(0, 40) : "";
+    const itemSummary = typeof body.itemSummary === "string" ? body.itemSummary.trim().slice(0, 500) : "";
+    const total = Number(body.total);
+    if (!orderId || !itemSummary || !Number.isFinite(total) || total < 0) return null;
+    return { action, orderId, createdAt, itemSummary, total: Math.round(total), actor };
+  }
   if (action === "mark_noshow" || action === "mark_complete" || action === "delete_order") {
     const orderId = typeof body.orderId === "string" ? body.orderId.trim().slice(0, 80) : "";
     const createdAt = typeof body.createdAt === "string" ? body.createdAt.trim().slice(0, 40) : "";
@@ -101,6 +117,18 @@ function sanitize(action: string, body: Record<string, unknown>, actor: string):
     return { action, orderId, createdAt, actor };
   }
   return null;
+}
+
+function cleanNotes(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const notes: Record<string, string> = {};
+  for (const [name, note] of Object.entries(value as Record<string, unknown>)) {
+    const label = name.trim().slice(0, 40);
+    const text = typeof note === "string" ? note.trim().slice(0, 80) : "";
+    if (!label || !text) continue;
+    notes[label] = text;
+  }
+  return notes;
 }
 
 function uniqueValues(many: unknown, one: unknown): string[] {

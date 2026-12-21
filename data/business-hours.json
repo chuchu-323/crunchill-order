@@ -1,9 +1,9 @@
 {
-  "mon": { "closed": true, "close": "21:45" },
-  "tue": { "closed": false, "close": "21:45" },
-  "wed": { "closed": false, "close": "21:45" },
-  "thu": { "closed": false, "close": "21:45" },
-  "fri": { "closed": false, "close": "21:45" },
-  "sat": { "closed": false, "close": "21:45" },
-  "sun": { "closed": false, "close": "21:45" }
+  "mon": { "closed": true, "open": "14:15", "close": "21:45" },
+  "tue": { "closed": false, "open": "14:15", "close": "21:45" },
+  "wed": { "closed": false, "open": "14:15", "close": "21:45" },
+  "thu": { "closed": false, "open": "14:15", "close": "21:45" },
+  "fri": { "closed": false, "open": "14:15", "close": "21:45" },
+  "sat": { "closed": false, "open": "14:15", "close": "21:45" },
+  "sun": { "closed": false, "open": "14:15", "close": "21:45" }
 }

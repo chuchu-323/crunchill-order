@@ -7,6 +7,7 @@ const OPEN_SNAPSHOT = {
   isOpen: true,
   closeReason: "",
   soldOutItems: [] as string[],
+  itemNotes: {} as Record<string, string>,
   isBanned: false,
   updatedAt: "",
 };

@@ -14,6 +14,15 @@ export type PartnerStored = PartnerPublic & {
 
 const IDS: readonly PartnerId[] = ["1", "2", "3"];
 
+const STAFF_PIN = "1218";
+
+export function staffPinMatches(pin: string): boolean {
+  const left = Buffer.from(pin);
+  const right = Buffer.from(STAFF_PIN);
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
 export function isPartnerId(value: string): value is PartnerId {
   return value === "1" || value === "2" || value === "3";
 }
@@ -56,6 +65,7 @@ export function replaceOwnPin(
   pin: string,
 ): { partners: PartnerStored[] } | { error: "PIN_TAKEN" | "BAD_REQUEST" } {
   if (!/^\d{4}$/.test(pin) || !isConfigured(existing)) return { error: "BAD_REQUEST" };
+  if (staffPinMatches(pin)) return { error: "PIN_TAKEN" };
   const self = existing.find((partner) => partner.id === id);
   if (!self) return { error: "BAD_REQUEST" };
   for (const partner of existing) {
@@ -85,6 +95,7 @@ export function buildPartnerSave(
       continue;
     }
     if (!/^\d{4}$/.test(pinRaw)) return { error: "BAD_REQUEST" };
+    if (staffPinMatches(pinRaw)) return { error: "PIN_TAKEN" };
     slots.push({ id, name, pin: pinRaw });
   }
 
