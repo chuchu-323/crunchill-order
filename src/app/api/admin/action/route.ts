@@ -1,5 +1,5 @@
 import { isAdminAuthenticated } from "@/lib/admin-auth";
-import { hoursFromPayload, serializeHours } from "@/lib/business-hours";
+import { hoursFromPayload, serializeHours, todayClosed } from "@/lib/business-hours";
 import { callGas, gasConfigured } from "@/lib/gas";
 import { writeBusinessHours } from "@/lib/hours-store";
 import { requireActor } from "@/lib/partner-gate";
@@ -31,9 +31,16 @@ export async function POST(request: Request) {
     const hours = hoursFromPayload(body.hours);
     if (!hours) return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400 });
     try {
-      await writeBusinessHours(hours);
+      await writeBusinessHours(hours, actor.name);
     } catch {
       return Response.json({ ok: false, error: "SAVE_FAILED" }, { status: 500 });
+    }
+    if (todayClosed(new Date(), hours) && gasConfigured()) {
+      try {
+        await callGas({ action: "set_store_status", isOpen: false, closeReason: "今日公休", actor: actor.name });
+      } catch {
+        // Hours are already saved. The next status read still treats a closed weekday as 休息中.
+      }
     }
     if (actor.name) {
       try {

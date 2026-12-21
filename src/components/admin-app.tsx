@@ -238,7 +238,7 @@ export function AdminApp() {
       <div className="space-y-3 pb-16">
         {session.actor?.role === "staff" ? null : (
           <Fold title="門市營運時間" meta="每天可改最早與最晚">
-            <HoursPanel revision={revision} />
+            <HoursPanel revision={revision} onSaved={() => load("refresh")} />
           </Fold>
         )}
         {data ? (
@@ -268,7 +268,7 @@ export function AdminApp() {
   );
 }
 
-function HoursPanel({ revision }: { revision: number }) {
+function HoursPanel({ revision, onSaved }: { revision: number; onSaved: () => Promise<void> }) {
   const [hours, setHours] = useState<HoursPayload | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -299,6 +299,11 @@ function HoursPanel({ revision }: { revision: number }) {
 
   async function save() {
     if (!hours) return;
+    const invalid = WEEKDAY_ORDER.find((key) => hours[key].open >= hours[key].close);
+    if (invalid) {
+      setError(`${WEEKDAY_LABEL[invalid]}的最早取餐必須早於最晚取餐。`);
+      return;
+    }
     setSaving(true);
     setError("");
     setMessage("");
@@ -313,7 +318,8 @@ function HoursPanel({ revision }: { revision: number }) {
       setError(problem);
       return;
     }
-    setMessage("已更新，客人重新打開訂單就會看到新的取餐時段。");
+    setMessage("已更新。若今天改成公休，營業狀態會一起改成休息中。");
+    await onSaved();
   }
 
   return (
@@ -519,7 +525,9 @@ function StoreConsole({
         <p className="mt-2 inline-flex rounded-full bg-[#FFF4EC] px-3 py-1 text-sm font-bold text-caramel">{store.closeReason}</p>
       ) : null}
       <p className="mt-2 text-sm text-muted">最後切換：{formatTaipei(store.updatedAt)}</p>
-      {store.isOpen ? (
+      {store.closeReason === "今日公休" ? (
+        <p className="mt-3 text-sm leading-6 text-ink">今天是公休日，營業狀態已改為休息中。若要恢復接單，請先在門市營運時間把今天改回營業。</p>
+      ) : store.isOpen ? (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap gap-2">
             {CLOSE_REASONS.map((item) => (
@@ -1427,6 +1435,7 @@ async function actionError(response: Response, fallback: string): Promise<string
   }
   if (code === "PARTNER_REQUIRED") return "請先輸入四位數密碼，確認是哪一位合夥人。";
   if (code === "ORDER_CLOSED") return "這張訂單已經取餐，不能再改成棄單。";
+  if (code === "SAVE_FAILED") return "營業時間沒有存進試算表，請確認 Apps Script 已部署成新版本。";
   if (response.status === 401) return "請重新登入後再操作。";
   return fallback;
 }

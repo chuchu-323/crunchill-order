@@ -169,6 +169,10 @@ function parseClock(value: unknown): number | null {
   return minutes;
 }
 
+export function todayClosed(now: Date, hours: BusinessHours): boolean {
+  return hours[taipeiClock(now).weekday].closed;
+}
+
 export function orderingWindow(now: Date, hours: BusinessHours): { open: boolean; notice: string } {
   const clock = taipeiClock(now);
   const spec = hours[clock.weekday];

@@ -58,6 +58,8 @@ function handle_(body) {
   if (action === "check_status") return checkStatus_(body);
   if (action === "create_order") return createOrder_(body);
   if (action === "set_store_status") return setStoreStatus_(body);
+  if (action === "get_business_hours") return { ok: true, hours: readHours_() };
+  if (action === "set_business_hours") return setBusinessHours_(body);
   if (action === "set_sold_out") return setSoldOut_(body);
   if (action === "set_item_notes") return setItemNotes_(body);
   if (action === "update_order") return updateOrder_(body);
@@ -90,7 +92,7 @@ function createOrder_(body) {
   var phone = digits_(body.phone);
   var store = readStore_();
   if (isBanned_(userId, phone)) return { ok: false, error: "BANNED" };
-  if (!store.isOpen) {
+  if (!store.isOpen || todayClosed_()) {
     return { ok: false, error: "STORE_CLOSED", closeReason: store.closeReason, isOpen: false };
   }
   var names = stringList_(body.itemNames);
@@ -126,6 +128,49 @@ function createOrder_(body) {
   sheet.getRange(rowNumber, COL_TOTAL + 1).setNumberFormat("0").setValue(amount);
   sheet.getRange(rowNumber, COL_LINE + 1).setNumberFormat("@").setValue(lineId);
   return { ok: true };
+}
+
+function setBusinessHours_(body) {
+  if (typeof body.hours !== "object" || body.hours === null) return { ok: false, error: "BAD_REQUEST" };
+  writeStoreValue_("businessHours", JSON.stringify(body.hours));
+  if (todayClosed_()) {
+    writeStoreValue_("isOpen", "false");
+    writeStoreValue_("closeReason", "今日公休");
+    writeStoreValue_("updatedAt", new Date().toISOString());
+  } else if (String(storeMap_().closeReason || "") === "今日公休") {
+    writeStoreValue_("isOpen", "true");
+    writeStoreValue_("closeReason", "");
+    writeStoreValue_("updatedAt", new Date().toISOString());
+  }
+  return { ok: true, hours: body.hours };
+}
+
+function readHours_() {
+  var raw = storeMap_().businessHours || "";
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (parseError) {
+    return null;
+  }
+}
+
+function todayClosed_() {
+  var hours = readHours_();
+  if (!hours) return false;
+  var day = hours[taipeiDayKey_()];
+  return Boolean(day && day.closed === true);
+}
+
+function taipeiDayKey_() {
+  var day = Utilities.formatDate(new Date(), "Asia/Taipei", "u");
+  if (day === "1") return "mon";
+  if (day === "2") return "tue";
+  if (day === "3") return "wed";
+  if (day === "4") return "thu";
+  if (day === "5") return "fri";
+  if (day === "6") return "sat";
+  return "sun";
 }
 
 function setStoreStatus_(body) {
@@ -280,6 +325,14 @@ function isBanned_(userId, phone) {
 
 function readStore_() {
   var values = storeMap_();
+  var closedToday = todayClosed_();
+  var reason = values.closeReason || "";
+  var storedOpen = values.isOpen !== "false";
+  if (reason === "今日公休" && !closedToday) storedOpen = true;
+  if (closedToday) {
+    storedOpen = false;
+    if (!reason) reason = "今日公休";
+  }
   var soldOut = [];
   try {
     soldOut = JSON.parse(values.soldOutItems || "[]");
@@ -293,8 +346,8 @@ function readStore_() {
     itemNotes = {};
   }
   return {
-    isOpen: values.isOpen !== "false",
-    closeReason: values.closeReason || "",
+    isOpen: storedOpen,
+    closeReason: closedToday || reason !== "今日公休" ? reason : "",
     updatedAt: values.updatedAt || "",
     soldOutItems: stringList_(soldOut),
     itemNotes: itemNotes,
@@ -314,13 +367,14 @@ function storeMap_() {
 function writeStoreValue_(key, value) {
   var sheet = storeSheet_();
   var rows = sheet.getDataRange().getValues();
+  var found = false;
   for (var index = 1; index < rows.length; index += 1) {
     if (String(rows[index][0]) === key) {
       sheet.getRange(index + 1, 2).setValue(value);
-      return;
+      found = true;
     }
   }
-  sheet.appendRow([key, value]);
+  if (!found) sheet.appendRow([key, value]);
 }
 
 function bumpStrike_(kind, value) {
