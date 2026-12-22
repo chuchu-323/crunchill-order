@@ -155,14 +155,31 @@ function readHours_() {
   }
 }
 
-function todayClosed_() {
+function todaySpec_() {
   var hours = readHours_();
-  if (!hours) return false;
+  if (!hours) return null;
   var dateKey = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd");
-  if (hours.dates && hours.dates[dateKey]) return hours.dates[dateKey].closed === true;
+  if (hours.dates && hours.dates[dateKey]) return hours.dates[dateKey];
   var weekly = hours.weekly || hours;
-  var day = weekly[taipeiDayKey_()];
-  return Boolean(day && day.closed === true);
+  return weekly[taipeiDayKey_()] || null;
+}
+
+function todayClosed_() {
+  var spec = todaySpec_();
+  return Boolean(spec && spec.closed === true);
+}
+
+function pastLastPickup_() {
+  var spec = todaySpec_();
+  if (!spec || spec.closed === true || !spec.close) return false;
+  var parts = String(spec.close).split(":");
+  if (parts.length !== 2) return false;
+  var close = Number(parts[0]) * 60 + Number(parts[1]);
+  if (!isFinite(close)) return false;
+  var nowText = Utilities.formatDate(new Date(), "Asia/Taipei", "HH:mm");
+  var nowParts = nowText.split(":");
+  var now = Number(nowParts[0]) * 60 + Number(nowParts[1]);
+  return now > close;
 }
 
 function taipeiDayKey_() {
@@ -338,6 +355,20 @@ function readStore_() {
   if (closedToday) {
     storedOpen = false;
     if (!reason) reason = "今日公休";
+  } else if (pastLastPickup_() && (storedOpen || reason === "已過最後取餐時間" || !reason)) {
+    if (storedOpen || !reason) {
+      writeStoreValue_("isOpen", "false");
+      writeStoreValue_("closeReason", "已過最後取餐時間");
+      writeStoreValue_("updatedAt", new Date().toISOString());
+    }
+    storedOpen = false;
+    if (!reason || reason === "已過最後取餐時間") reason = "已過最後取餐時間";
+  } else if (!pastLastPickup_() && reason === "已過最後取餐時間") {
+    writeStoreValue_("isOpen", "true");
+    writeStoreValue_("closeReason", "");
+    writeStoreValue_("updatedAt", new Date().toISOString());
+    storedOpen = true;
+    reason = "";
   }
   var soldOut = [];
   try {

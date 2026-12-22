@@ -1,8 +1,8 @@
 import { connection } from "next/server";
 import { isAdminAuthenticated } from "@/lib/admin-auth";
 import { callGas, gasConfigured } from "@/lib/gas";
-import { todayClosed } from "@/lib/business-hours";
 import { readBusinessHours } from "@/lib/hours-store";
+import { syncDailyClose } from "@/lib/store-clock";
 import { buildReport } from "@/lib/reports";
 import { readAdminPayload } from "@/lib/shop-records";
 
@@ -18,8 +18,7 @@ export async function GET() {
     const payload = await callGas({ action: "get_admin_data" });
     const data = readAdminPayload(payload);
     const hours = await readBusinessHours();
-    const holiday = todayClosed(new Date(), hours);
-    const store = holiday ? { ...data.store, isOpen: false, closeReason: data.store.closeReason || "今日公休" } : data.store;
+    const store = await syncDailyClose(data.store, new Date(), hours);
     const orders = [...data.orders].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     return Response.json(
       {

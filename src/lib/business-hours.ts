@@ -184,8 +184,17 @@ export function pickupPlan(
   return { slots, notice: "" };
 }
 
+export const AUTO_CLOSED_REASON = "已過最後取餐時間";
+
 export function todayClosed(now: Date, hours: BusinessHours): boolean {
   return hoursForDate(hours, taipeiDateKey(now, "today")).closed;
+}
+
+export function pastLastPickup(now: Date, hours: BusinessHours): boolean {
+  const clock = taipeiClock(now);
+  const spec = hoursForDate(hours, dateKeyFromParts(clock.year, clock.month, clock.day));
+  if (spec.closed) return false;
+  return clock.minutes > spec.closeMinutes;
 }
 
 export function orderingWindow(now: Date, hours: BusinessHours): { open: boolean; notice: string } {

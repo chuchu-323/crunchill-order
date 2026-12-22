@@ -1,6 +1,6 @@
 import { connection } from "next/server";
-import { todayClosed } from "@/lib/business-hours";
 import { readBusinessHours } from "@/lib/hours-store";
+import { applyDailyClose, syncDailyClose } from "@/lib/store-clock";
 import { callGas, GasNotConfiguredError, gasConfigured } from "@/lib/gas";
 import { readStatus } from "@/lib/shop-records";
 
@@ -31,14 +31,16 @@ export async function POST(request: Request) {
 
   try {
     const payload = await callGas({ action: "check_status", userId, phone });
-    const status = readStatus(payload);
     const hours = await readBusinessHours();
-    if (todayClosed(new Date(), hours)) {
-      return Response.json({ ok: true, ...status, isOpen: false, closeReason: status.closeReason || "今日公休" });
-    }
+    const status = await syncDailyClose(readStatus(payload), new Date(), hours);
     return Response.json({ ok: true, ...status });
   } catch (error) {
     if (error instanceof GasNotConfiguredError) return Response.json(OPEN_SNAPSHOT);
-    return Response.json(OPEN_SNAPSHOT);
+    try {
+      const hours = await readBusinessHours();
+      return Response.json({ ok: true, ...applyDailyClose({ ...OPEN_SNAPSHOT }, new Date(), hours) });
+    } catch {
+      return Response.json(OPEN_SNAPSHOT);
+    }
   }
 }

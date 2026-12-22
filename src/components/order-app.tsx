@@ -188,7 +188,7 @@ export function OrderApp() {
   const total = orderTotal(lines);
   const sheetOpen = zoneAItem !== null || comboItem !== null;
   const windowState = clock === null ? { open: true, notice: "" } : orderingWindow(new Date(clock), hours);
-  const browseOnly = access === "open" && clock !== null && (!storeOpen || !windowState.open);
+  const browseOnly = access === "open" && (!storeOpen || (clock !== null && !windowState.open));
   const browseNotice = !storeOpen
     ? closeReason
       ? `目前門市休息中・${closeReason}。菜單僅供瀏覽。`
@@ -379,18 +379,19 @@ export function OrderApp() {
               notes={itemNotes}
               browseOnly={browseOnly}
               onChangeSimple={(item, delta) => {
+                if (browseOnly) return;
                 if (delta > 0 && soldOut.has(item.name)) return;
                 setLines((current) => addSimpleItem(current, item, delta));
                 clearFailure();
               }}
               onSelectZoneA={(item) => {
-                if (soldOut.has(item.name)) return;
+                if (browseOnly || soldOut.has(item.name)) return;
                 setCartOpen(false);
                 setComboItem(null);
                 setZoneAItem(item);
               }}
               onSelectCombo={(combo) => {
-                if (soldOut.has(combo.name)) return;
+                if (browseOnly || soldOut.has(combo.name)) return;
                 setCartOpen(false);
                 setZoneAItem(null);
                 setComboItem(combo);
