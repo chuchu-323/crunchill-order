@@ -19,11 +19,7 @@ export async function GET() {
     const data = readAdminPayload(payload);
     const hours = await readBusinessHours();
     const holiday = todayClosed(new Date(), hours);
-    const store = holiday
-      ? { ...data.store, isOpen: false, closeReason: data.store.closeReason || "今日公休" }
-      : data.store.closeReason === "今日公休"
-        ? { ...data.store, isOpen: true, closeReason: "" }
-        : data.store;
+    const store = holiday ? { ...data.store, isOpen: false, closeReason: data.store.closeReason || "今日公休" } : data.store;
     const orders = [...data.orders].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     return Response.json(
       {

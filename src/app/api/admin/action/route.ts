@@ -83,9 +83,17 @@ export async function POST(request: Request) {
 
   try {
     const payload = await callGas(forwarded);
-    const record = typeof payload === "object" && payload !== null ? (payload as { ok?: unknown; error?: unknown }) : {};
+    const record = typeof payload === "object" && payload !== null ? (payload as { ok?: unknown; error?: unknown; isOpen?: unknown; closeReason?: unknown; updatedAt?: unknown }) : {};
     if (record.ok === false) {
       return Response.json({ ok: false, error: typeof record.error === "string" ? record.error : "GAS_ERROR" }, { status: 502 });
+    }
+    if (action === "set_store_status" && typeof record.isOpen === "boolean") {
+      return Response.json({
+        ok: true,
+        isOpen: record.isOpen,
+        closeReason: typeof record.closeReason === "string" ? record.closeReason : "",
+        updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : "",
+      });
     }
     return Response.json({ ok: true });
   } catch {

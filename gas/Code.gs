@@ -158,7 +158,10 @@ function readHours_() {
 function todayClosed_() {
   var hours = readHours_();
   if (!hours) return false;
-  var day = hours[taipeiDayKey_()];
+  var dateKey = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd");
+  if (hours.dates && hours.dates[dateKey]) return hours.dates[dateKey].closed === true;
+  var weekly = hours.weekly || hours;
+  var day = weekly[taipeiDayKey_()];
   return Boolean(day && day.closed === true);
 }
 
@@ -180,8 +183,11 @@ function setStoreStatus_(body) {
   writeStoreValue_("isOpen", isOpen ? "true" : "false");
   writeStoreValue_("closeReason", closeReason);
   writeStoreValue_("updatedAt", new Date().toISOString());
+  SpreadsheetApp.flush();
   record_(body.actor, "營業狀態", isOpen ? "切換為營業中" : "切換為休息中：" + closeReason);
-  return { ok: true };
+  var store = readStore_();
+  if (store.isOpen !== isOpen) return { ok: false, error: "STATUS_NOT_SAVED" };
+  return { ok: true, isOpen: store.isOpen, closeReason: store.closeReason, updatedAt: store.updatedAt };
 }
 
 function setSoldOut_(body) {
@@ -327,7 +333,7 @@ function readStore_() {
   var values = storeMap_();
   var closedToday = todayClosed_();
   var reason = values.closeReason || "";
-  var storedOpen = values.isOpen !== "false";
+  var storedOpen = storeFlagOpen_(values.isOpen);
   if (reason === "今日公休" && !closedToday) storedOpen = true;
   if (closedToday) {
     storedOpen = false;
@@ -359,9 +365,21 @@ function storeMap_() {
   var rows = sheet.getDataRange().getValues();
   var map = {};
   for (var index = 1; index < rows.length; index += 1) {
-    map[String(rows[index][0])] = String(rows[index][1] || "");
+    map[String(rows[index][0])] = storeText_(rows[index][1]);
   }
   return map;
+}
+
+function storeText_(value) {
+  if (value === false) return "false";
+  if (value === true) return "true";
+  if (value === null || value === undefined || value === "") return "";
+  return String(value);
+}
+
+function storeFlagOpen_(value) {
+  var text = storeText_(value).trim().toLowerCase();
+  return text !== "false" && text !== "0";
 }
 
 function writeStoreValue_(key, value) {
@@ -370,11 +388,11 @@ function writeStoreValue_(key, value) {
   var found = false;
   for (var index = 1; index < rows.length; index += 1) {
     if (String(rows[index][0]) === key) {
-      sheet.getRange(index + 1, 2).setValue(value);
+      sheet.getRange(index + 1, 2).setNumberFormat("@").setValue(String(value));
       found = true;
     }
   }
-  if (!found) sheet.appendRow([key, value]);
+  if (!found) sheet.appendRow([key, String(value)]);
 }
 
 function bumpStrike_(kind, value) {

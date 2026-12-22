@@ -36,9 +36,6 @@ export async function POST(request: Request) {
     if (todayClosed(new Date(), hours)) {
       return Response.json({ ok: true, ...status, isOpen: false, closeReason: status.closeReason || "今日公休" });
     }
-    if (status.closeReason === "今日公休") {
-      return Response.json({ ok: true, ...status, isOpen: true, closeReason: "" });
-    }
     return Response.json({ ok: true, ...status });
   } catch (error) {
     if (error instanceof GasNotConfiguredError) return Response.json(OPEN_SNAPSHOT);

@@ -2,7 +2,7 @@ import { ASAP_SLOT, type PickupDay, type PickupSlot } from "@/lib/order";
 
 const LEAD_MINUTES = 15;
 const SLOT_MINUTES = 15;
-/** 預設最早可取餐 14:15。後台可按星期改最早與最晚。線上點餐在最晚取餐前 30 分鐘截止。 */
+/** 沒有單獨設定的日期，沿用每週預設。預設最早 14:15、最晚 21:45。線上點餐在最晚取餐前 30 分鐘截止。 */
 export const OPEN_MINUTES = 14 * 60 + 15;
 export const DEFAULT_CLOSE_MINUTES = 21 * 60 + 45;
 export const ORDER_CUTOFF_MINUTES = 30;
@@ -18,7 +18,10 @@ export type DayHours = {
   closeMinutes: number;
 };
 
-export type BusinessHours = Record<Weekday, DayHours>;
+export type BusinessHours = {
+  weekly: Record<Weekday, DayHours>;
+  dates: Record<string, DayHours>;
+};
 
 export type HoursDayPayload = {
   closed: boolean;
@@ -26,7 +29,10 @@ export type HoursDayPayload = {
   close: string;
 };
 
-export type HoursPayload = Record<Weekday, HoursDayPayload>;
+export type HoursPayload = {
+  weekly: Record<Weekday, HoursDayPayload>;
+  dates: Record<string, HoursDayPayload>;
+};
 
 const WEEKDAY_FROM_SHORT: Record<string, Weekday> = {
   Sun: "sun",
@@ -52,7 +58,7 @@ function openDay(closeMinutes = DEFAULT_CLOSE_MINUTES): DayHours {
   return { closed: false, openMinutes: OPEN_MINUTES, closeMinutes };
 }
 
-export const DEFAULT_HOURS: BusinessHours = {
+export const DEFAULT_WEEKLY: Record<Weekday, DayHours> = {
   mon: { closed: true, openMinutes: OPEN_MINUTES, closeMinutes: DEFAULT_CLOSE_MINUTES },
   tue: openDay(),
   wed: openDay(),
@@ -62,6 +68,11 @@ export const DEFAULT_HOURS: BusinessHours = {
   sun: openDay(),
 };
 
+export const DEFAULT_HOURS: BusinessHours = {
+  weekly: DEFAULT_WEEKLY,
+  dates: {},
+};
+
 export function formatClock(minutes: number): string {
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
@@ -69,47 +80,63 @@ export function formatClock(minutes: number): string {
 }
 
 export function closeTimeChoices(): { value: string; label: string }[] {
-  return clockChoices(EARLIEST_OPEN_MINUTES, LATEST_CLOSE_MINUTES);
-}
-
-function clockChoices(start: number, end: number): { value: string; label: string }[] {
   const choices: { value: string; label: string }[] = [];
-  for (let minutes = start; minutes <= end; minutes += SLOT_MINUTES) {
+  for (let minutes = EARLIEST_OPEN_MINUTES; minutes <= LATEST_CLOSE_MINUTES; minutes += SLOT_MINUTES) {
     const label = formatClock(minutes);
     choices.push({ value: label, label });
   }
   return choices;
 }
 
+export function serializeDay(day: DayHours): HoursDayPayload {
+  return { closed: day.closed, open: formatClock(day.openMinutes), close: formatClock(day.closeMinutes) };
+}
+
 export function serializeHours(hours: BusinessHours): HoursPayload {
-  const payload = {} as HoursPayload;
-  for (const key of WEEKDAY_ORDER) {
-    const day = hours[key];
-    payload[key] = { closed: day.closed, open: formatClock(day.openMinutes), close: formatClock(day.closeMinutes) };
-  }
-  return payload;
+  const weekly = {} as Record<Weekday, HoursDayPayload>;
+  for (const key of WEEKDAY_ORDER) weekly[key] = serializeDay(hours.weekly[key]);
+  const dates: Record<string, HoursDayPayload> = {};
+  for (const [dateKey, day] of Object.entries(hours.dates)) dates[dateKey] = serializeDay(day);
+  return { weekly, dates };
 }
 
 export function hoursFromPayload(value: unknown): BusinessHours | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
-  const next = {} as BusinessHours;
-  for (const key of WEEKDAY_ORDER) {
-    const raw = record[key];
-    if (typeof raw !== "object" || raw === null) return null;
-    const day = raw as { closed?: unknown; open?: unknown; close?: unknown };
-    if (typeof day.closed !== "boolean") return null;
-    const closeMinutes = parseClock(day.close);
-    const openMinutes = day.open === undefined ? OPEN_MINUTES : parseClock(day.open);
-    if (closeMinutes === null || openMinutes === null || openMinutes >= closeMinutes) return null;
-    next[key] = { closed: day.closed, openMinutes, closeMinutes };
+  const weeklySource = record.weekly ?? (record.mon ? record : null);
+  const weekly = weeklyFromPayload(weeklySource);
+  if (!weekly) return null;
+  const dates: Record<string, DayHours> = {};
+  if (record.dates !== undefined) {
+    if (typeof record.dates !== "object" || record.dates === null || Array.isArray(record.dates)) return null;
+    for (const [dateKey, raw] of Object.entries(record.dates as Record<string, unknown>)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
+      const day = dayFromPayload(raw);
+      if (!day) return null;
+      dates[dateKey] = day;
+    }
   }
-  return next;
+  return { weekly, dates };
 }
 
 export function hoursFromResponse(payload: unknown): BusinessHours | null {
   if (typeof payload !== "object" || payload === null) return null;
   return hoursFromPayload((payload as { hours?: unknown }).hours);
+}
+
+export function dateKeyFromParts(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+export function taipeiDateKey(now: Date, day: PickupDay = "today"): string {
+  const clock = targetClock(now, day);
+  return dateKeyFromParts(clock.year, clock.month, clock.day);
+}
+
+export function hoursForDate(hours: BusinessHours, dateKey: string): DayHours {
+  const override = hours.dates[dateKey];
+  if (override) return override;
+  return hours.weekly[weekdayFromDateKey(dateKey)];
 }
 
 export function taipeiDateLabel(now: Date, day: PickupDay): string {
@@ -125,11 +152,11 @@ export function pickupPlan(
   hours: BusinessHours,
 ): { slots: PickupSlot[]; notice: string } {
   const target = targetClock(now, day);
-  const spec = hours[target.weekday];
-  const label = WEEKDAY_LABEL[target.weekday];
+  const dateKey = dateKeyFromParts(target.year, target.month, target.day);
+  const spec = hoursForDate(hours, dateKey);
   if (spec.closed) {
     const when = day === "today" ? "今日" : "隔日";
-    return { slots: [], notice: `${when}${label}公休，請改選其他取餐日` };
+    return { slots: [], notice: `${when}公休，請改選其他取餐日` };
   }
 
   const close = spec.closeMinutes;
@@ -138,16 +165,15 @@ export function pickupPlan(
     return { slots: clockSlots(open, close), notice: "" };
   }
 
-  const today = target;
-  if (today.minutes >= close - ORDER_CUTOFF_MINUTES) {
+  if (target.minutes >= close - ORDER_CUTOFF_MINUTES) {
     return { slots: [], notice: `今日線上點餐已於 ${formatClock(close - ORDER_CUTOFF_MINUTES)} 截止` };
   }
-  const lead = today.minutes + LEAD_MINUTES;
+  const lead = target.minutes + LEAD_MINUTES;
   if (lead > close) {
     return { slots: [], notice: "今日可取餐時段已結束，請改選隔日" };
   }
 
-  const includeAsap = today.minutes >= open && lead <= close;
+  const includeAsap = target.minutes >= open && lead <= close;
   const rounded = Math.ceil(lead / SLOT_MINUTES) * SLOT_MINUTES;
   const start = Math.max(open, rounded);
   const slots = clockSlots(start, close);
@@ -156,6 +182,43 @@ export function pickupPlan(
     return { slots: [], notice: "今日可取餐時段已結束，請改選隔日" };
   }
   return { slots, notice: "" };
+}
+
+export function todayClosed(now: Date, hours: BusinessHours): boolean {
+  return hoursForDate(hours, taipeiDateKey(now, "today")).closed;
+}
+
+export function orderingWindow(now: Date, hours: BusinessHours): { open: boolean; notice: string } {
+  const clock = taipeiClock(now);
+  const spec = hoursForDate(hours, dateKeyFromParts(clock.year, clock.month, clock.day));
+  if (spec.closed) return { open: false, notice: "今日公休，菜單僅供瀏覽" };
+  const cutoff = spec.closeMinutes - ORDER_CUTOFF_MINUTES;
+  if (clock.minutes >= cutoff) {
+    return { open: false, notice: `今日線上點餐已於 ${formatClock(cutoff)} 截止，菜單僅供瀏覽` };
+  }
+  return { open: true, notice: "" };
+}
+
+function weeklyFromPayload(value: unknown): Record<Weekday, DayHours> | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const next = {} as Record<Weekday, DayHours>;
+  for (const key of WEEKDAY_ORDER) {
+    const day = dayFromPayload(record[key]);
+    if (!day) return null;
+    next[key] = day;
+  }
+  return next;
+}
+
+function dayFromPayload(value: unknown): DayHours | null {
+  if (typeof value !== "object" || value === null) return null;
+  const day = value as { closed?: unknown; open?: unknown; close?: unknown };
+  if (typeof day.closed !== "boolean") return null;
+  const closeMinutes = parseClock(day.close);
+  const openMinutes = day.open === undefined ? OPEN_MINUTES : parseClock(day.open);
+  if (closeMinutes === null || openMinutes === null || openMinutes >= closeMinutes) return null;
+  return { closed: day.closed, openMinutes, closeMinutes };
 }
 
 function parseClock(value: unknown): number | null {
@@ -169,22 +232,6 @@ function parseClock(value: unknown): number | null {
   return minutes;
 }
 
-export function todayClosed(now: Date, hours: BusinessHours): boolean {
-  return hours[taipeiClock(now).weekday].closed;
-}
-
-export function orderingWindow(now: Date, hours: BusinessHours): { open: boolean; notice: string } {
-  const clock = taipeiClock(now);
-  const spec = hours[clock.weekday];
-  const label = WEEKDAY_LABEL[clock.weekday];
-  if (spec.closed) return { open: false, notice: `今日${label}公休，菜單僅供瀏覽` };
-  const cutoff = spec.closeMinutes - ORDER_CUTOFF_MINUTES;
-  if (clock.minutes >= cutoff) {
-    return { open: false, notice: `今日線上點餐已於 ${formatClock(cutoff)} 截止，菜單僅供瀏覽` };
-  }
-  return { open: true, notice: "" };
-}
-
 function clockSlots(startMinutes: number, closeMinutes: number): PickupSlot[] {
   const slots: PickupSlot[] = [];
   for (let minutes = startMinutes; minutes <= closeMinutes; minutes += SLOT_MINUTES) {
@@ -192,6 +239,12 @@ function clockSlots(startMinutes: number, closeMinutes: number): PickupSlot[] {
     slots.push({ value: label, label });
   }
   return slots;
+}
+
+function weekdayFromDateKey(dateKey: string): Weekday {
+  const [yearText, monthText, dayText] = dateKey.split("-");
+  const utc = Date.UTC(Number(yearText), Number(monthText) - 1, Number(dayText), 4, 0, 0);
+  return taipeiClock(new Date(utc)).weekday;
 }
 
 type TaipeiClock = {

@@ -4,12 +4,14 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { INVENTORY_GROUPS } from "@/data/menu";
 import {
   closeTimeChoices,
+  dateKeyFromParts,
+  hoursForDate,
   hoursFromResponse,
+  serializeDay,
   serializeHours,
-  WEEKDAY_LABEL,
-  WEEKDAY_ORDER,
+  taipeiDateKey,
+  type HoursDayPayload,
   type HoursPayload,
-  type Weekday,
 } from "@/lib/business-hours";
 import type { ShopReport, StoredOrder, StrikeRecord } from "@/lib/reports";
 import { groupBans, orderDayKey, type CustomerBan } from "@/lib/bans";
@@ -237,7 +239,7 @@ export function AdminApp() {
       ) : null}
       <div className="space-y-3 pb-16">
         {session.actor?.role === "staff" ? null : (
-          <Fold title="門市營運時間" meta="每天可改最早與最晚">
+          <Fold title="門市營運時間" meta="點日期修改">
             <HoursPanel revision={revision} onSaved={() => load("refresh")} />
           </Fold>
         )}
@@ -269,11 +271,17 @@ export function AdminApp() {
 }
 
 function HoursPanel({ revision, onSaved }: { revision: number; onSaved: () => Promise<void> }) {
+  const todayKey = taipeiDateKey(new Date());
   const [hours, setHours] = useState<HoursPayload | null>(null);
+  const [selected, setSelected] = useState(todayKey);
+  const [cursor, setCursor] = useState(() => monthFromKey(todayKey));
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const choices = useMemo(() => closeTimeChoices(), []);
+  const parsed = hours ? hoursFromResponse({ hours }) : null;
+  const selectedDay = parsed ? serializeDay(hoursForDate(parsed, selected)) : null;
+  const cells = useMemo(() => monthCells(cursor.year, cursor.month), [cursor.year, cursor.month]);
 
   useEffect(() => {
     let active = true;
@@ -292,16 +300,27 @@ function HoursPanel({ revision, onSaved }: { revision: number; onSaved: () => Pr
     };
   }, [revision]);
 
-  function updateDay(key: Weekday, patch: Partial<HoursPayload[Weekday]>) {
-    setHours((current) => (current ? { ...current, [key]: { ...current[key], ...patch } } : current));
+  function updateSelected(patch: Partial<HoursDayPayload>) {
+    if (!selectedDay) return;
+    setHours((current) =>
+      current ? { ...current, dates: { ...current.dates, [selected]: { ...selectedDay, ...patch } } } : current,
+    );
     setMessage("");
   }
 
+  function shiftMonth(delta: number) {
+    setCursor((current) => {
+      const next = current.month + delta;
+      if (next < 1) return { year: current.year - 1, month: 12 };
+      if (next > 12) return { year: current.year + 1, month: 1 };
+      return { year: current.year, month: next };
+    });
+  }
+
   async function save() {
-    if (!hours) return;
-    const invalid = WEEKDAY_ORDER.find((key) => hours[key].open >= hours[key].close);
-    if (invalid) {
-      setError(`${WEEKDAY_LABEL[invalid]}的最早取餐必須早於最晚取餐。`);
+    if (!hours || !selectedDay) return;
+    if (!selectedDay.closed && selectedDay.open >= selectedDay.close) {
+      setError("最早取餐必須早於最晚取餐。");
       return;
     }
     setSaving(true);
@@ -318,67 +337,96 @@ function HoursPanel({ revision, onSaved }: { revision: number; onSaved: () => Pr
       setError(problem);
       return;
     }
-    setMessage("已更新。若今天改成公休，營業狀態會一起改成休息中。");
+    setMessage("已更新這一天的營業時間。若今天改成公休，營業狀態會一起改成休息中。");
     await onSaved();
   }
 
   return (
     <div>
-      <p className="text-sm leading-6 text-muted">每天可改最早與最晚取餐。預設最早 14:15、最晚 21:45，線上點餐在最晚取餐前 30 分鐘截止。公休當天沒有時段。預設週一公休。</p>
-      {hours ? (
-        <div className="mt-3 space-y-2">
-          {WEEKDAY_ORDER.map((key) => {
-            const day = hours[key];
-            return (
-              <div key={key} className="rounded-2xl border border-stroke px-3 py-2">
-                <div className="flex items-center gap-2">
-                  <span className="w-10 shrink-0 text-sm font-bold text-ink">{WEEKDAY_LABEL[key]}</span>
-                  <button
-                    type="button"
-                    onClick={() => updateDay(key, { closed: !day.closed })}
-                    className={`h-10 shrink-0 rounded-xl px-3 text-sm font-bold ${day.closed ? "bg-ink text-white" : "border border-stroke bg-white text-ink"}`}
-                  >
-                    {day.closed ? "公休" : "營業"}
-                  </button>
-                </div>
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <select
-                    aria-label={`${WEEKDAY_LABEL[key]}最早取餐`}
-                    value={day.open}
-                    disabled={day.closed}
-                    onChange={(event) => updateDay(key, { open: event.target.value })}
-                    className="h-10 min-w-0 rounded-xl border border-stroke bg-white px-2 text-sm font-bold text-ink disabled:bg-[#FFF4EC] disabled:text-muted"
-                  >
-                    {choices.map((choice) => (
-                      <option key={`open-${choice.value}`} value={choice.value}>
-                        最早 {choice.label}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label={`${WEEKDAY_LABEL[key]}最晚取餐`}
-                    value={day.close}
-                    disabled={day.closed}
-                    onChange={(event) => updateDay(key, { close: event.target.value })}
-                    className="h-10 min-w-0 rounded-xl border border-stroke bg-white px-2 text-sm font-bold text-ink disabled:bg-[#FFF4EC] disabled:text-muted"
-                  >
-                    {choices.map((choice) => (
-                      <option key={`close-${choice.value}`} value={choice.value}>
-                        最晚 {choice.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            );
-          })}
+      <p className="text-sm leading-6 text-muted">點選日期後修改當天是否公休，以及最早、最晚取餐。沒有單獨設定的日期，仍沿用原本的每週預設。預設最早 14:15、最晚 21:45，線上點餐在最晚取餐前 30 分鐘截止。</p>
+      {hours && parsed && selectedDay ? (
+        <div className="mt-3">
+          <div className="flex items-center justify-between gap-2">
+            <button type="button" onClick={() => shiftMonth(-1)} className="h-10 rounded-xl border border-stroke px-3 text-sm font-bold text-ink">
+              上個月
+            </button>
+            <p className="text-sm font-black text-ink">
+              {cursor.year} 年 {cursor.month} 月
+            </p>
+            <button type="button" onClick={() => shiftMonth(1)} className="h-10 rounded-xl border border-stroke px-3 text-sm font-bold text-ink">
+              下個月
+            </button>
+          </div>
+          <div className="mt-3 grid grid-cols-7 gap-1 text-center text-xs font-bold text-muted">
+            {["日", "一", "二", "三", "四", "五", "六"].map((label) => (
+              <span key={label}>{label}</span>
+            ))}
+          </div>
+          <div className="mt-1 grid grid-cols-7 gap-1">
+            {cells.map((dateKey, index) => {
+              if (!dateKey) return <span key={`empty-${index}`} />;
+              const day = serializeDay(hoursForDate(parsed, dateKey));
+              const active = dateKey === selected;
+              return (
+                <button
+                  key={dateKey}
+                  type="button"
+                  onClick={() => setSelected(dateKey)}
+                  className={`min-h-14 rounded-xl px-1 py-1 text-left ${
+                    active ? "bg-caramel text-white" : day.closed ? "bg-ink text-white" : "border border-stroke bg-white text-ink"
+                  }`}
+                >
+                  <span className="block text-sm font-black">{Number(dateKey.slice(8))}</span>
+                  <span className="block text-[10px] font-bold leading-3">{day.closed ? "公休" : `${day.open}`}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-4 rounded-2xl border border-stroke px-3 py-3">
+            <p className="text-sm font-black text-ink">{selected.replaceAll("-", "/")} {weekdayLabel(selected)}</p>
+            <button
+              type="button"
+              onClick={() => updateSelected({ closed: !selectedDay.closed })}
+              className={`mt-3 h-10 rounded-xl px-3 text-sm font-bold ${selectedDay.closed ? "bg-ink text-white" : "border border-stroke bg-white text-ink"}`}
+            >
+              {selectedDay.closed ? "公休" : "營業"}
+            </button>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <select
+                aria-label="最早取餐"
+                value={selectedDay.open}
+                disabled={selectedDay.closed}
+                onChange={(event) => updateSelected({ open: event.target.value })}
+                className="h-10 min-w-0 rounded-xl border border-stroke bg-white px-2 text-sm font-bold text-ink disabled:bg-[#FFF4EC] disabled:text-muted"
+              >
+                {choices.map((choice) => (
+                  <option key={`open-${choice.value}`} value={choice.value}>
+                    最早 {choice.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="最晚取餐"
+                value={selectedDay.close}
+                disabled={selectedDay.closed}
+                onChange={(event) => updateSelected({ close: event.target.value })}
+                className="h-10 min-w-0 rounded-xl border border-stroke bg-white px-2 text-sm font-bold text-ink disabled:bg-[#FFF4EC] disabled:text-muted"
+              >
+                {choices.map((choice) => (
+                  <option key={`close-${choice.value}`} value={choice.value}>
+                    最晚 {choice.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
           <button
             type="button"
             onClick={() => void save()}
             disabled={saving}
-            className="mt-2 flex h-12 w-full items-center justify-center rounded-2xl bg-caramel text-base font-black tracking-wide text-white disabled:bg-[#F0C2A4]"
+            className="mt-3 flex h-12 w-full items-center justify-center rounded-2xl bg-caramel text-base font-black tracking-wide text-white disabled:bg-[#F0C2A4]"
           >
-            {saving ? "儲存中…" : "儲存營業時間"}
+            {saving ? "儲存中…" : "儲存這一天"}
           </button>
         </div>
       ) : (
@@ -388,6 +436,26 @@ function HoursPanel({ revision, onSaved }: { revision: number; onSaved: () => Pr
       {error ? <p className="mt-3 text-sm font-medium text-[#9F2D12]">{error}</p> : null}
     </div>
   );
+}
+
+function monthFromKey(dateKey: string): { year: number; month: number } {
+  return { year: Number(dateKey.slice(0, 4)), month: Number(dateKey.slice(5, 7)) };
+}
+
+function monthCells(year: number, month: number): (string | null)[] {
+  const firstKey = dateKeyFromParts(year, month, 1);
+  const weekday = ["日", "一", "二", "三", "四", "五", "六"].indexOf(weekdayLabel(firstKey).replace("週", ""));
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const cells: (string | null)[] = Array.from({ length: Math.max(weekday, 0) }, () => null);
+  for (let day = 1; day <= days; day += 1) cells.push(dateKeyFromParts(year, month, day));
+  return cells;
+}
+
+function weekdayLabel(dateKey: string): string {
+  const weekday = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Taipei", weekday: "short" }).format(
+    new Date(`${dateKey}T12:00:00+08:00`),
+  );
+  return `週${ { Sun: "日", Mon: "一", Tue: "二", Wed: "三", Thu: "四", Fri: "五", Sat: "六" }[weekday] ?? "" }`;
 }
 
 function Dashboard({
@@ -507,11 +575,19 @@ function StoreConsole({
       body: JSON.stringify({ action: "set_store_status", isOpen, closeReason: isOpen ? "" : nextReason }),
     });
     setBusy(false);
+    const payload = (await response.clone().json().catch(() => ({}))) as { isOpen?: unknown; closeReason?: unknown; updatedAt?: unknown };
     const problem = await actionError(response, "狀態沒有切換，請再試一次。");
     if (problem) {
       onPatchStore(previous);
       setError(problem);
       return;
+    }
+    if (typeof payload.isOpen === "boolean") {
+      onPatchStore({
+        isOpen: payload.isOpen,
+        closeReason: typeof payload.closeReason === "string" ? payload.closeReason : "",
+        updatedAt: typeof payload.updatedAt === "string" ? payload.updatedAt : store.updatedAt,
+      });
     }
     void onReload();
   }
