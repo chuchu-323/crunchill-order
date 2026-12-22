@@ -16,7 +16,14 @@ const OPEN_SNAPSHOT = {
 
 export async function POST(request: Request) {
   await connection();
-  if (!gasConfigured()) return Response.json(OPEN_SNAPSHOT);
+  if (!gasConfigured()) {
+    try {
+      const hours = await readBusinessHours();
+      return Response.json({ ok: true, ...applyDailyClose({ ...OPEN_SNAPSHOT }, new Date(), hours) });
+    } catch {
+      return Response.json(OPEN_SNAPSHOT);
+    }
+  }
 
   let userId = "";
   let phone = "";

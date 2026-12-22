@@ -185,6 +185,8 @@ export function pickupPlan(
 }
 
 export const AUTO_CLOSED_REASON = "已過最後取餐時間";
+export const AUTO_MORNING_REASON = "尚未到中午12點";
+export const AUTO_OPEN_MINUTES = 12 * 60;
 
 export function todayClosed(now: Date, hours: BusinessHours): boolean {
   return hoursForDate(hours, taipeiDateKey(now, "today")).closed;
@@ -197,10 +199,21 @@ export function pastLastPickup(now: Date, hours: BusinessHours): boolean {
   return clock.minutes > spec.closeMinutes;
 }
 
+export function beforeAutoOpen(now: Date): boolean {
+  return taipeiClock(now).minutes < AUTO_OPEN_MINUTES;
+}
+
+export function isAutoCloseReason(reason: string): boolean {
+  return reason === AUTO_CLOSED_REASON || reason === AUTO_MORNING_REASON;
+}
+
 export function orderingWindow(now: Date, hours: BusinessHours): { open: boolean; notice: string } {
   const clock = taipeiClock(now);
   const spec = hoursForDate(hours, dateKeyFromParts(clock.year, clock.month, clock.day));
   if (spec.closed) return { open: false, notice: "今日公休，菜單僅供瀏覽" };
+  if (clock.minutes < AUTO_OPEN_MINUTES) {
+    return { open: false, notice: "今日中午 12:00 前暫停線上點餐，菜單僅供瀏覽" };
+  }
   const cutoff = spec.closeMinutes - ORDER_CUTOFF_MINUTES;
   if (clock.minutes >= cutoff) {
     return { open: false, notice: `今日線上點餐已於 ${formatClock(cutoff)} 截止，菜單僅供瀏覽` };

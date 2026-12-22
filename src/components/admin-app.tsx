@@ -601,11 +601,13 @@ function StoreConsole({
         <p className="mt-2 inline-flex rounded-full bg-[#FFF4EC] px-3 py-1 text-sm font-bold text-caramel">{store.closeReason}</p>
       ) : null}
       <p className="mt-2 text-sm text-muted">最後切換：{formatTaipei(store.updatedAt)}</p>
-      {store.closeReason === "今日公休" || store.closeReason === "已過最後取餐時間" ? (
+      {store.closeReason === "今日公休" || store.closeReason === "已過最後取餐時間" || store.closeReason === "尚未到中午12點" ? (
         <p className="mt-3 text-sm leading-6 text-ink">
           {store.closeReason === "今日公休"
             ? "今天是公休日，營業狀態已改為休息中。若要恢復接單，請先在門市營運時間把今天改回營業。"
-            : "已過今天最後取餐時間，營業狀態已自動改為休息中。隔天營業日前會再開放。"}
+            : store.closeReason === "尚未到中午12點"
+              ? "尚未到中午 12:00，營業狀態維持休息中。中午 12:00 後會再開放。"
+              : "已過今天最後取餐時間，營業狀態已自動改為休息中。隔天中午 12:00 前會維持休息中。"}
         </p>
       ) : store.isOpen ? (
         <div className="mt-4 space-y-3">
